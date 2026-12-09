@@ -1,4 +1,4 @@
-﻿// SwitchResW - tiny tray app: switch resolution, refresh rate and DPI scale of the primary display.
+// SwitchResW - tiny tray app: switch resolution, refresh rate and DPI scale of the primary display.
 // Builds with the csc.exe that ships with Windows (C# 5, .NET Framework 4.x). No install, no dependencies.
 using System;
 using System.Collections.Generic;
@@ -49,9 +49,9 @@ class Preset
     {
         StringBuilder sb = new StringBuilder();
         sb.Append(Label.Length > 0 ? Label : W + "x" + H);
-        sb.Append("   Â·   ").Append(W).Append(" x ").Append(H);
-        if (Scale > 0) sb.Append("  Â·  ").Append(Scale).Append("%");
-        if (Hz > 0) sb.Append("  Â·  ").Append(Hz).Append(" Hz");
+        sb.Append("   \u00B7   ").Append(W).Append(" x ").Append(H);
+        if (Scale > 0) sb.Append("  \u00B7  ").Append(Scale).Append("%");
+        if (Hz > 0) sb.Append("  \u00B7  ").Append(Hz).Append(" Hz");
         return sb.ToString();
     }
 }
@@ -384,7 +384,7 @@ class TrayApp : ApplicationContext
         int w, h, hz, cur, rec, mn, mx;
         Display.Current(out w, out h, out hz);
         string scale = Dpi.Get(out cur, out rec, out mn, out mx) ? cur + "%" : "?";
-        string tip = w + "x" + h + " @ " + hz + " Hz  Â·  " + scale;
+        string tip = w + "x" + h + " @ " + hz + " Hz  \u00B7  " + scale;
         ni.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
         Icon old = ni.Icon;
         ni.Icon = MakeIcon(scale == "?" ? "?" : cur.ToString());
