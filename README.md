@@ -16,11 +16,11 @@ Works on Windows 10 and 11 and changes the primary display.
 
 ## Download
 
-**[Download SwitchResW.exe](https://github.com/duckytheworrier/SwitchResW/releases/latest/download/SwitchResW.exe)** (32 KB, latest release)
+**[Download the latest release](https://github.com/duckytheworrier/SwitchResW/releases/latest)**: get `SwitchResW-vX.Y.exe` (about 32 KB) from the Assets list.
 
 All versions and checksums are on the [Releases page](https://github.com/duckytheworrier/SwitchResW/releases).
 
-1. Download `SwitchResW.exe` and put it in a folder you'll keep, for example `C:\Tools\SwitchResW`.
+1. Download `SwitchResW-vX.Y.exe` and put it in a folder you'll keep, for example `C:\Tools\SwitchResW`. You can rename it.
 2. Double-click it. A blue icon showing your current scale appears in the system tray (click `^` if it is hidden, and drag it out to keep it visible).
 3. Click the icon and choose a preset.
 4. Optional: tick **Start with Windows** in the menu.

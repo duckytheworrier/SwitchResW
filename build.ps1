@@ -17,5 +17,5 @@ if ([int]$g[3].Value -gt 0) { $ver += ".$($g[3].Value)" }
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Copy-Item "$here\SwitchResW.exe" "$here\SwitchResW-$ver.exe" -Force
 Write-Host "Built SwitchResW $ver"
-Write-Host "  $here\SwitchResW.exe  (stable name, used by the README download link)"
-Write-Host "  $here\SwitchResW-$ver.exe  (versioned copy)"
+Write-Host "  $here\SwitchResW-$ver.exe  (this is the file to publish in a release)"
+Write-Host "  $here\SwitchResW.exe  (same file, unversioned local copy)"
