@@ -1,16 +1,34 @@
 # SwitchResW
 
-A tiny Windows tray app that switches the primary display's **resolution**, **refresh rate** and **DPI scale** with one click.
+Switch your Windows display between resolutions, refresh rates and scale levels with one click from the system tray.
 
-- 23 KB exe, about 27 MB RAM, no install and no dependencies (.NET Framework 4.x is built into Windows 10/11)
-- Right-click or left-click the tray icon to pick a preset
-- The icon shows the current scale; hover for mode and scale
-- **Scale** submenu changes only the scale, listing the steps Windows allows at the current resolution
-- Optional start with Windows
+Pick a preset such as 3200x2000 at 150%, 2560x1600 at 125% or 1920x1200 at 100%, or change just the scale, without opening Windows Settings.
+
+## Download
+
+**[Download SwitchResW.exe](https://github.com/duckytheworrier/SwitchResW/releases/latest/download/SwitchResW.exe)** (23 KB, latest release)
+
+All versions and checksums are on the [Releases page](https://github.com/duckytheworrier/SwitchResW/releases).
+
+1. Download `SwitchResW.exe` and put it in a folder you'll keep, for example `C:\Tools\SwitchResW`.
+2. Double-click it. A blue icon showing your current scale appears in the system tray (click `^` if it is hidden, and drag it out to keep it visible).
+3. Click the icon and choose a preset.
+4. Optional: tick **Start with Windows** in the menu.
+
+Requires Windows 10 or 11. Nothing to install: it uses the .NET Framework that ships with Windows.
+
+> **SmartScreen warning:** the exe is not code-signed, so Windows may show "Windows protected your PC" the first time. Click **More info**, then **Run anyway**. The full source is in this repo, and you can build it yourself (see below).
+
+## Using it
+
+- **Presets:** click a resolution to apply its resolution, refresh rate and scale together. The active one is ticked.
+- **Scale:** the submenu changes only the scale. It lists the steps Windows allows at the current resolution and marks the recommended one.
+- **Tray icon:** shows the current scale as a number; hover to see resolution, refresh rate and scale.
+- **Edit presets...** opens the config file in Notepad.
 
 ## Presets
 
-Edit `SwitchResW.ini` (next to the exe, created on first run). Presets reload every time the menu opens.
+Presets live in `SwitchResW.ini`, next to the exe. It is created on first run with the three examples below, and reloads every time you open the menu.
 
 ```ini
 [3.2K]
@@ -32,13 +50,15 @@ scale=100%
 frequency=165hz
 ```
 
-`[name]`, `scale` and `frequency` are optional. Use only modes your panel lists (Settings > Display > Advanced display); `SwitchResW.exe --modes` prints them.
+`[name]` (the menu label), `scale` and `frequency` are optional. Only use modes your display lists in Settings > Display > Advanced display. Run `SwitchResW.exe --modes` to print them.
 
-## Build
+## Build from source
 
-No SDK needed, it uses the C# compiler that ships with Windows:
+No SDK needed. It uses the C# compiler that ships with Windows:
 
 ```powershell
+git clone https://github.com/duckytheworrier/SwitchResW.git
+cd SwitchResW
 .\build.ps1
 ```
 
@@ -53,8 +73,8 @@ Output goes to the parent console, so redirect it if you need to capture it.
 ## Notes
 
 - Primary display only.
-- Setting the scale uses the undocumented `DisplayConfigSetDeviceInfo` request, the same one Windows Settings uses. A future Windows update could break it.
-- Non-native resolutions look softer on LCDs. If small text is the real problem, a higher scale at native resolution may be better.
+- Scale changes use an undocumented Windows request (`DisplayConfigSetDeviceInfo`), the same one Windows Settings uses. A future Windows update could break it.
+- Non-native resolutions look softer on LCD panels. If small text is the real problem, a higher scale at native resolution may be better.
 
 ## License
 
