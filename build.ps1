@@ -4,6 +4,7 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 & $csc /nologo /target:winexe /optimize+ /platform:anycpu `
     /out:"$here\SwitchResW.exe" `
+    /win32icon:"$here\SwitchResW.ico" /win32manifest:"$here\SwitchResW.manifest" `
     /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
     "$here\SwitchResW.cs"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
