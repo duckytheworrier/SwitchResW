@@ -15,6 +15,11 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: AssemblyTitle("SwitchResW")]
+[assembly: AssemblyDescription("Switch display resolution, refresh rate and DPI scale from the tray")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
+
 static class Program
 {
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
@@ -48,7 +53,7 @@ class Preset
     public string Text()
     {
         StringBuilder sb = new StringBuilder();
-        sb.Append(Label.Length > 0 ? Label : W + "x" + H);
+        sb.Append(Label.Length > 0 ? Label.Replace("&", "&&") : W + "x" + H);   // && = literal & in menus
         sb.Append("   \u00B7   ").Append(W).Append(" x ").Append(H);
         if (Scale > 0) sb.Append("  \u00B7  ").Append(Scale).Append("%");
         if (Hz > 0) sb.Append("  \u00B7  ").Append(Hz).Append(" Hz");
@@ -242,6 +247,7 @@ static class Dpi
     [DllImport("user32.dll", EntryPoint = "DisplayConfigGetDeviceInfo")] static extern int GetName(ref SRCNAME p);
     [DllImport("user32.dll", EntryPoint = "DisplayConfigSetDeviceInfo")] static extern int SetInfo(ref SETDPI p);
 
+    // Why the last Get/Set failed (shown by --info).
     public static string Diag = "";
 
     static bool FindPrimary(out LUID adapter, out uint id)
@@ -249,23 +255,21 @@ static class Dpi
         adapter = new LUID(); id = 0;
         string primary = Screen.PrimaryScreen.DeviceName;
         uint np, nm;
-        int rc = GetDisplayConfigBufferSizes(2, out np, out nm);
-        if (rc != 0) { Diag = "sizes rc=" + rc; return false; }
+        int rc = GetDisplayConfigBufferSizes(2, out np, out nm);   // 2 = QDC_ONLY_ACTIVE_PATHS
+        if (rc != 0) { Diag = "GetDisplayConfigBufferSizes rc=" + rc; return false; }
         PATH[] paths = new PATH[np]; MODE[] modes = new MODE[nm];
         rc = QueryDisplayConfig(2, ref np, paths, ref nm, modes, IntPtr.Zero);
-        if (rc != 0) { Diag = "query rc=" + rc; return false; }
-        Diag = "paths=" + np + " ";
+        if (rc != 0) { Diag = "QueryDisplayConfig rc=" + rc; return false; }
         for (int i = 0; i < np; i++)
         {
             SRCNAME n = new SRCNAME();
             n.h.type = 1; n.h.size = (uint)Marshal.SizeOf(typeof(SRCNAME));
             n.h.adapter = paths[i].srcAdapter; n.h.id = paths[i].srcId;
-            rc = GetName(ref n);
-            Diag += "[path" + i + " rc=" + rc + " '" + n.name + "' vs '" + primary + "'] ";
-            if (rc != 0) continue;
+            if (GetName(ref n) != 0) continue;
             if (string.Equals(n.name, primary, StringComparison.OrdinalIgnoreCase))
             { adapter = paths[i].srcAdapter; id = paths[i].srcId; return true; }
         }
+        Diag = "primary display " + primary + " not found among " + np + " active paths";
         return false;
     }
 
@@ -278,23 +282,22 @@ static class Dpi
         GETDPI g = new GETDPI();
         g.h.type = -3; g.h.size = (uint)Marshal.SizeOf(typeof(GETDPI)); g.h.adapter = a; g.h.id = id;
         int rc2 = GetInfo(ref g);
-        Diag += "getdpi rc=" + rc2 + " min=" + g.minRel + " cur=" + g.curRel + " max=" + g.maxRel;
-        if (rc2 != 0) return false;
+        if (rc2 != 0) { Diag = "DisplayConfigGetDeviceInfo rc=" + rc2; return false; }
         int recIdx = Math.Abs(g.minRel);
         // Windows keeps the stored relative value when the mode (and so the recommended scale) changes,
         // so it can lie outside the allowed range; Windows then clamps it.
         int curIdx = recIdx + Math.Min(Math.Max(g.curRel, g.minRel), g.maxRel), maxIdx = recIdx + g.maxRel;
-        if (curIdx < 0 || curIdx >= Vals.Length || maxIdx < 0 || maxIdx >= Vals.Length) return false;
+        if (curIdx < 0 || curIdx >= Vals.Length || recIdx >= Vals.Length || maxIdx < 0 || maxIdx >= Vals.Length)
+        { Diag = "unexpected scale values min=" + g.minRel + " cur=" + g.curRel + " max=" + g.maxRel; return false; }
         cur = Vals[curIdx]; rec = Vals[recIdx]; min = Vals[0]; max = Vals[maxIdx];
         return true;
     }
 
-    public static List<int> Supported()
+    // Selectable scale steps between min and max (inclusive), as returned by Get.
+    public static List<int> Steps(int min, int max)
     {
         List<int> l = new List<int>();
-        int c, r, mn, mx;
-        if (!Get(out c, out r, out mn, out mx)) return l;
-        foreach (int v in Vals) if (v >= mn && v <= mx) l.Add(v);
+        foreach (int v in Vals) if (v >= min && v <= max) l.Add(v);
         return l;
     }
 
@@ -328,17 +331,22 @@ static class Switcher
     {
         string err = Display.SetMode(p.W, p.H, p.Hz);
         if (err != null) return err;
-        if (p.Scale > 0)
+        if (p.Scale <= 0) return null;
+
+        // The display config may still be settling after a mode change, so the recommended scale Windows
+        // reports can be stale for a moment. Set, then read back, and retry until it sticks.
+        for (int i = 0; i < 8; i++)
         {
-            for (int i = 0; i < 8; i++)
+            err = Dpi.Set(p.Scale);
+            if (err == null)
             {
-                err = Dpi.Set(p.Scale);
-                if (err == null) return null;
-                Thread.Sleep(400);   // display config may still be settling after the mode change
+                int cur, rec, mn, mx;
+                if (Dpi.Get(out cur, out rec, out mn, out mx) && cur == p.Scale) return null;
+                err = "Scale did not settle at " + p.Scale + "%.";
             }
-            return err;
+            Thread.Sleep(400);
         }
-        return null;
+        return err;
     }
 }
 
@@ -353,27 +361,36 @@ class TrayApp : ApplicationContext
     NotifyIcon ni = new NotifyIcon();
     ContextMenuStrip menu = new ContextMenuStrip();
     Control ui = new Control();
-    List<Preset> presets = new List<Preset>();
+    MethodInfo showMenu = typeof(NotifyIcon).GetMethod("ShowContextMenu", BindingFlags.Instance | BindingFlags.NonPublic);
+    MethodInvoker refresh;
+    EventHandler onDisplayChanged;
 
     public TrayApp()
     {
         IntPtr unused = ui.Handle;   // create a handle so we can marshal events onto the UI thread
+        refresh = RefreshIcon;
         ni.ContextMenuStrip = menu;
         ni.Visible = true;
         ni.MouseUp += delegate(object s, MouseEventArgs e)
         {
-            if (e.Button == MouseButtons.Left)
-                typeof(NotifyIcon).GetMethod("ShowContextMenu", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(ni, null);
+            // NotifyIcon only opens its menu on right-click; open it on left-click too.
+            if (e.Button == MouseButtons.Left && showMenu != null) showMenu.Invoke(ni, null);
         };
         menu.Opening += delegate { BuildMenu(); };
-        SystemEvents.DisplaySettingsChanged += delegate { ui.BeginInvoke((MethodInvoker)RefreshIcon); };
-        presets = Config.Load();
+        onDisplayChanged = delegate { if (ui.IsHandleCreated) ui.BeginInvoke(refresh); };
+        SystemEvents.DisplaySettingsChanged += onDisplayChanged;
         RefreshIcon();
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { ni.Visible = false; ni.Dispose(); menu.Dispose(); ui.Dispose(); }
+        if (disposing)
+        {
+            SystemEvents.DisplaySettingsChanged -= onDisplayChanged;   // static event: don't leak the app
+            ni.Visible = false;
+            if (ni.Icon != null) ni.Icon.Dispose();
+            ni.Dispose(); menu.Dispose(); ui.Dispose();
+        }
         base.Dispose(disposing);
     }
 
@@ -427,10 +444,10 @@ class TrayApp : ApplicationContext
     void BuildMenu()
     {
         menu.Items.Clear();
-        presets = Config.Load();
-        int w, h, hz, cur = 0, rec = 0, mn, mx;
+        List<Preset> presets = Config.Load();
+        int w, h, hz, cur, rec, mn, mx;
         Display.Current(out w, out h, out hz);
-        bool haveScale = Dpi.Get(out cur, out rec, out mn, out mx);
+        bool haveScale = Dpi.Get(out cur, out rec, out mn, out mx);   // one query serves the whole menu
 
         if (presets.Count == 0)
         {
@@ -453,7 +470,7 @@ class TrayApp : ApplicationContext
 
         menu.Items.Add(new ToolStripSeparator());
         ToolStripMenuItem sc = new ToolStripMenuItem("Scale" + (haveScale ? "  (" + cur + "%)" : ""));
-        foreach (int v in Dpi.Supported())
+        foreach (int v in (haveScale ? Dpi.Steps(mn, mx) : new List<int>()))
         {
             int vv = v;
             ToolStripMenuItem si = new ToolStripMenuItem(v + "%" + (v == rec ? "  (recommended)" : ""));
@@ -474,7 +491,11 @@ class TrayApp : ApplicationContext
         auto.Checked = AutostartOn();
         auto.Click += delegate { SetAutostart(!AutostartOn()); };
         menu.Items.Add(auto);
-        menu.Items.Add("Edit presets...", null, delegate { Process.Start("notepad.exe", "\"" + Config.Path + "\""); });
+        menu.Items.Add("Edit presets...", null, delegate
+        {
+            try { Config.Load(); Process.Start("notepad.exe", "\"" + Config.Path + "\""); }   // Load() creates the file if missing
+            catch (Exception ex) { Warn(ex.Message); }
+        });
         menu.Items.Add("Exit", null, delegate { ExitThread(); });
     }
 
@@ -501,10 +522,12 @@ class TrayApp : ApplicationContext
 // ---------------------------------------------------------------- command line (for testing / scripting)
 static class Cli
 {
-    // SwitchResW --info | --modes | --apply N (1-based preset) | --scale PCT | --res W H [HZ]
+    // SwitchResW --info | --modes | --apply N (1-based preset) | --scale PCT | --res W H [HZ] | --version
     public static int Run(string[] a)
     {
         string c = a[0].ToLowerInvariant();
+        int n1 = 0, n2 = 0, n3 = 0;
+        if (c == "--version") { Console.WriteLine("SwitchResW " + Assembly.GetExecutingAssembly().GetName().Version.ToString(3)); return 0; }
         if (c == "--info")
         {
             int w, h, hz, cur, rec, mn, mx;
@@ -513,28 +536,26 @@ static class Cli
             if (Dpi.Get(out cur, out rec, out mn, out mx))
             {
                 List<string> s = new List<string>();
-                foreach (int v in Dpi.Supported()) s.Add(v.ToString());
+                foreach (int v in Dpi.Steps(mn, mx)) s.Add(v.ToString());
                 Console.WriteLine("scale {0}% (recommended {1}%) selectable: {2}", cur, rec, string.Join(",", s.ToArray()));
             }
-            else Console.WriteLine("scale: unavailable " + Dpi.Diag);
+            else Console.WriteLine("scale: unavailable (" + Dpi.Diag + ")");
             return 0;
         }
         if (c == "--modes") { foreach (string m in Display.ListModes()) Console.WriteLine(m); return 0; }
-        if (c == "--scale" && a.Length > 1) { string e = Dpi.Set(int.Parse(a[1])); Console.WriteLine(e ?? "ok"); return e == null ? 0 : 1; }
-        if (c == "--res" && a.Length > 2)
-        {
-            string e = Display.SetMode(int.Parse(a[1]), int.Parse(a[2]), a.Length > 3 ? int.Parse(a[3]) : 0);
-            Console.WriteLine(e ?? "ok"); return e == null ? 0 : 1;
-        }
-        if (c == "--apply" && a.Length > 1)
+        if (c == "--scale" && a.Length > 1 && int.TryParse(a[1], out n1)) return Report(Dpi.Set(n1));
+        if (c == "--res" && a.Length > 2 && int.TryParse(a[1], out n1) && int.TryParse(a[2], out n2) &&
+            (a.Length < 4 || int.TryParse(a[3], out n3)))
+            return Report(Display.SetMode(n1, n2, n3));
+        if (c == "--apply" && a.Length > 1 && int.TryParse(a[1], out n1))
         {
             List<Preset> ps = Config.Load();
-            int n = int.Parse(a[1]);
-            if (n < 1 || n > ps.Count) { Console.WriteLine("no such preset"); return 1; }
-            string e = Switcher.Apply(ps[n - 1]);
-            Console.WriteLine(e ?? "ok"); return e == null ? 0 : 1;
+            if (n1 < 1 || n1 > ps.Count) { Console.WriteLine("no such preset"); return 1; }
+            return Report(Switcher.Apply(ps[n1 - 1]));
         }
-        Console.WriteLine("usage: SwitchResW [--info | --modes | --apply N | --scale PCT | --res W H [HZ]]");
+        Console.WriteLine("usage: SwitchResW [--info | --modes | --apply N | --scale PCT | --res W H [HZ] | --version]");
         return 2;
     }
+
+    static int Report(string err) { Console.WriteLine(err ?? "ok"); return err == null ? 0 : 1; }
 }
