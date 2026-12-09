@@ -65,7 +65,7 @@ cd SwitchResW
 ## Command line
 
 ```
-SwitchResW.exe --info | --modes | --apply N | --scale PCT | --res W H [HZ]
+SwitchResW.exe --info | --modes | --apply N | --scale PCT | --res W H [HZ] | --version
 ```
 
 Output goes to the parent console, so redirect it if you need to capture it.
