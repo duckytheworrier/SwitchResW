@@ -20,8 +20,8 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("SwitchResW (open source, MIT)")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Duc Dao. MIT License.")]
 [assembly: AssemblyDescription("Switch display resolution, refresh rate and DPI scale from the tray")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyFileVersion("1.3.0.0")]
 
 static class Program
 {
@@ -159,6 +159,22 @@ static class Display
         bool ok = EnumDisplaySettings(null, -1, ref d);
         w = (int)d.dmPelsWidth; h = (int)d.dmPelsHeight; hz = (int)d.dmDisplayFrequency;
         return ok;
+    }
+
+    // Refresh rates the driver offers at the given resolution (ascending).
+    public static List<int> Rates(int w, int h)
+    {
+        DEVMODE cur = NewDm(); EnumDisplaySettings(null, -1, ref cur);
+        List<int> l = new List<int>();
+        DEVMODE m = NewDm();
+        for (int i = 0; EnumDisplaySettings(null, i, ref m); i++)
+        {
+            if (m.dmPelsWidth != (uint)w || m.dmPelsHeight != (uint)h || m.dmBitsPerPel != 32 ||
+                m.dmDisplayOrientation != cur.dmDisplayOrientation) continue;
+            if (!l.Contains((int)m.dmDisplayFrequency)) l.Add((int)m.dmDisplayFrequency);
+        }
+        l.Sort();
+        return l;
     }
 
     public static List<string> ListModes()
@@ -488,6 +504,23 @@ class TrayApp : ApplicationContext
         if (sc.DropDownItems.Count == 0) sc.Enabled = false;
         menu.Items.Add(sc);
 
+        ToolStripMenuItem fr = new ToolStripMenuItem("Refresh rate  (" + hz + " Hz)");
+        foreach (int r in Display.Rates(w, h))
+        {
+            int rr = r;
+            ToolStripMenuItem ri = new ToolStripMenuItem(r + " Hz");
+            ri.Checked = r == hz;
+            ri.Click += delegate
+            {
+                string err = Display.SetMode(w, h, rr);
+                if (err != null) Warn(err);
+                RefreshIcon();
+            };
+            fr.DropDownItems.Add(ri);
+        }
+        if (fr.DropDownItems.Count == 0) fr.Enabled = false;
+        menu.Items.Add(fr);
+
         menu.Items.Add(new ToolStripSeparator());
         ToolStripMenuItem auto = new ToolStripMenuItem("Start with Windows");
         auto.Checked = AutostartOn();
@@ -498,6 +531,7 @@ class TrayApp : ApplicationContext
             try { Config.Load(); Process.Start("notepad.exe", "\"" + Config.Path + "\""); }   // Load() creates the file if missing
             catch (Exception ex) { Warn(ex.Message); }
         });
+        menu.Items.Add("About", null, delegate { AboutBox.Show(); });
         menu.Items.Add("Exit", null, delegate { ExitThread(); });
     }
 
@@ -518,6 +552,47 @@ class TrayApp : ApplicationContext
             }
         }
         catch { }
+    }
+}
+
+// ---------------------------------------------------------------- about dialog
+static class AboutBox
+{
+    const string Url = "https://github.com/duckytheworrier/SwitchResW";
+    static Form open;
+
+    public static void Show()
+    {
+        if (open != null && !open.IsDisposed) { open.Activate(); return; }
+        Form f = new Form();
+        f.Text = "About SwitchResW";
+        f.FormBorderStyle = FormBorderStyle.FixedDialog;
+        f.MaximizeBox = false; f.MinimizeBox = false; f.ShowInTaskbar = false;
+        f.StartPosition = FormStartPosition.CenterScreen;
+        f.AutoScaleMode = AutoScaleMode.Dpi;
+        f.ClientSize = new Size(340, 150);
+        try { f.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+        Label t = new Label();
+        t.Text = "SwitchResW " + Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
+        t.Font = new Font(f.Font.FontFamily, 12f, FontStyle.Bold);
+        t.AutoSize = true; t.Location = new Point(16, 14);
+
+        Label d = new Label();
+        d.Text = "Switch resolution, refresh rate and DPI scale\r\nfrom the tray.\r\n\r\nBy Duc Dao. Free and open source (MIT).";
+        d.AutoSize = true; d.Location = new Point(16, 42);
+
+        LinkLabel l = new LinkLabel();
+        l.Text = Url; l.AutoSize = true; l.Location = new Point(16, 116);
+        l.LinkClicked += delegate
+        {
+            try { Process.Start(Url); } catch { }
+        };
+
+        f.Controls.Add(t); f.Controls.Add(d); f.Controls.Add(l);
+        open = f;
+        f.Show();
+        f.Activate();
     }
 }
 

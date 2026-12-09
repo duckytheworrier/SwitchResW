@@ -33,6 +33,8 @@ Nothing to install: it uses the .NET Framework that ships with Windows.
 
 - **Resolution, refresh rate and scale presets:** click one to apply all three. The active preset is ticked.
 - **Scale submenu:** change only the DPI scale (100%, 125%, 150%, 175%, 200% and more). It lists the steps Windows allows at the current resolution and marks the recommended one.
+- **Refresh rate submenu:** change only the refresh rate. It lists the rates your display offers at the current resolution.
+- **About:** shows the version, author and a link to this repo.
 - **Tray icon:** shows the current scale as a number; hover to see resolution, refresh rate and scale.
 - **Your own presets:** edit a plain text file, no rebuild needed.
 - **Start with Windows** toggle and an **Edit presets...** shortcut in the menu.
