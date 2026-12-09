@@ -10,13 +10,13 @@ Most resolution switchers change only the resolution and refresh rate. In Switch
 
 - You want to **change resolution without opening Settings**, for example drop to a lower resolution for a screen share, a game or a recording, then go back.
 - You want to **switch scaling from 150% to 100%** (or any other step) at the same time as the resolution, so text stays readable.
-- You want a small, free, open-source tool in the tray: a 24 KB exe, about 27 MB of RAM, no installer and no dependencies.
+- You want a small, free, open-source tool in the tray: a 32 KB exe, about 27 MB of RAM, no installer and no dependencies.
 
 Works on Windows 10 and 11 and changes the primary display.
 
 ## Download
 
-**[Download SwitchResW.exe](https://github.com/duckytheworrier/SwitchResW/releases/latest/download/SwitchResW.exe)** (24 KB, latest release)
+**[Download SwitchResW.exe](https://github.com/duckytheworrier/SwitchResW/releases/latest/download/SwitchResW.exe)** (32 KB, latest release)
 
 All versions and checksums are on the [Releases page](https://github.com/duckytheworrier/SwitchResW/releases).
 

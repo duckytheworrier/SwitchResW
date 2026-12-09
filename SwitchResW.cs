@@ -16,19 +16,21 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("SwitchResW")]
+[assembly: AssemblyProduct("SwitchResW")]
+[assembly: AssemblyCompany("SwitchResW (open source, MIT)")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 Duc Dao. MIT License.")]
 [assembly: AssemblyDescription("Switch display resolution, refresh rate and DPI scale from the tray")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 static class Program
 {
-    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
     [DllImport("kernel32.dll")] static extern bool AttachConsole(int pid);
 
     [STAThread]
     static int Main(string[] args)
     {
-        SetProcessDPIAware();
+        // DPI awareness comes from the embedded manifest (SwitchResW.manifest).
         if (args.Length > 0) { AttachConsole(-1); return Cli.Run(args); }
 
         bool created;
