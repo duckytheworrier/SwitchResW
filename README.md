@@ -1,12 +1,22 @@
-# SwitchResW
+# SwitchResW: Windows resolution switcher with DPI scaling
 
-Switch your Windows display between resolutions, refresh rates and scale levels with one click from the system tray.
+A tiny Windows system tray app to **switch screen resolution, refresh rate and DPI scaling with one click**, without opening Windows Settings.
 
-Pick a preset such as 3200x2000 at 150%, 2560x1600 at 125% or 1920x1200 at 100%, or change just the scale, without opening Windows Settings.
+Most resolution switchers change only the resolution and refresh rate. In SwitchResW one preset sets **resolution, refresh rate and scale together**, so going from 3200x2000 at 150% to 1920x1200 at 100% is a single click.
+
+![SwitchResW tray menu showing resolution presets and a Scale submenu](docs/menu.png)
+
+## Why
+
+- You want to **change resolution without opening Settings**, for example drop to a lower resolution for a screen share, a game or a recording, then go back.
+- You want to **switch scaling from 150% to 100%** (or any other step) at the same time as the resolution, so text stays readable.
+- You want a small, free, open-source tool in the tray: a 24 KB exe, about 27 MB of RAM, no installer and no dependencies.
+
+Works on Windows 10 and 11 and changes the primary display.
 
 ## Download
 
-**[Download SwitchResW.exe](https://github.com/duckytheworrier/SwitchResW/releases/latest/download/SwitchResW.exe)** (23 KB, latest release)
+**[Download SwitchResW.exe](https://github.com/duckytheworrier/SwitchResW/releases/latest/download/SwitchResW.exe)** (24 KB, latest release)
 
 All versions and checksums are on the [Releases page](https://github.com/duckytheworrier/SwitchResW/releases).
 
@@ -15,16 +25,18 @@ All versions and checksums are on the [Releases page](https://github.com/duckyth
 3. Click the icon and choose a preset.
 4. Optional: tick **Start with Windows** in the menu.
 
-Requires Windows 10 or 11. Nothing to install: it uses the .NET Framework that ships with Windows.
+Nothing to install: it uses the .NET Framework that ships with Windows.
 
 > **SmartScreen warning:** the exe is not code-signed, so Windows may show "Windows protected your PC" the first time. Click **More info**, then **Run anyway**. The full source is in this repo, and you can build it yourself (see below).
 
-## Using it
+## Features
 
-- **Presets:** click a resolution to apply its resolution, refresh rate and scale together. The active one is ticked.
-- **Scale:** the submenu changes only the scale. It lists the steps Windows allows at the current resolution and marks the recommended one.
+- **Resolution, refresh rate and scale presets:** click one to apply all three. The active preset is ticked.
+- **Scale submenu:** change only the DPI scale (100%, 125%, 150%, 175%, 200% and more). It lists the steps Windows allows at the current resolution and marks the recommended one.
 - **Tray icon:** shows the current scale as a number; hover to see resolution, refresh rate and scale.
-- **Edit presets...** opens the config file in Notepad.
+- **Your own presets:** edit a plain text file, no rebuild needed.
+- **Start with Windows** toggle and an **Edit presets...** shortcut in the menu.
+- **Command line:** `--apply`, `--scale`, `--res`, `--info`, `--modes` for scripts and hotkey tools.
 
 ## Presets
 
@@ -52,6 +64,14 @@ frequency=165hz
 
 `[name]` (the menu label), `scale` and `frequency` are optional. Only use modes your display lists in Settings > Display > Advanced display. Run `SwitchResW.exe --modes` to print them.
 
+## Command line
+
+```
+SwitchResW.exe --info | --modes | --apply N | --scale PCT | --res W H [HZ] | --version
+```
+
+For example `SwitchResW.exe --apply 2` applies the second preset and `SwitchResW.exe --scale 100` sets 100% scaling. Output goes to the parent console, so redirect it if you need to capture it.
+
 ## Build from source
 
 No SDK needed. It uses the C# compiler that ships with Windows:
@@ -62,19 +82,15 @@ cd SwitchResW
 .\build.ps1
 ```
 
-## Command line
-
-```
-SwitchResW.exe --info | --modes | --apply N | --scale PCT | --res W H [HZ] | --version
-```
-
-Output goes to the parent console, so redirect it if you need to capture it.
-
 ## Notes
 
 - Primary display only.
 - Scale changes use an undocumented Windows request (`DisplayConfigSetDeviceInfo`), the same one Windows Settings uses. A future Windows update could break it.
 - Non-native resolutions look softer on LCD panels. If small text is the real problem, a higher scale at native resolution may be better.
+
+## Similar tools
+
+[ResoSwitch](https://github.com/dominikcebula/ResoSwitch), [MonitorSwitcher](https://github.com/fernandoenzo/MonitorSwitcher) and [ScaleSwitch](https://github.com/infinition/ScaleSwitch) are other open-source tray tools for display settings, with different feature sets.
 
 ## License
 
