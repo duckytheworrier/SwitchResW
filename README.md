@@ -77,7 +77,7 @@ More optional keys, per preset:
 | `scale` | `recommended` | Use whatever scale Windows recommends at that resolution (instead of a fixed %). |
 | `display` | `2` | Apply to monitor 2 (`\\.\DISPLAY2`) instead of the one selected in the flyout. `--displays` lists the numbers. |
 | `orientation` | `portrait` | `landscape`, `portrait`, `landscape-flipped`, `portrait-flipped` (or 0, 90, 180, 270). `width` and `height` are the resulting screen size. |
-| `on_app` | `game.exe` | Apply while that process is running, then restore the previous mode when it exits. |
+| `on_app` | `game.exe, other.exe` | Apply while any of these comma-separated processes is running, then restore the previous mode when the last one has exited (after a 5 second delay, so launchers handing over to a game do not flip the display). If several presets match, the first one in the file wins. In the editor, "Pick a running app" fills the list for you. |
 | `on_power` | `battery` | Apply when the power source changes to `battery` or `ac`. An `on_app` rule in force wins. |
 
 ```ini
@@ -99,10 +99,12 @@ on_power=battery
 ## Command line
 
 ```
-SwitchResW.exe [--display N] --info | --modes | --displays | --list-presets | --apply N
+SwitchResW.exe [--display N] --info | --modes | --displays | --list-presets | --apply N | --selftest
                | --scale PCT|rec | --res W H [HZ] | --rotate 0|90|180|270 | --version
 SwitchResW.exe --show      start the tray app and open the flyout
 ```
+
+`--selftest` is a read-only check of a multi-monitor setup: it lists every screen with its number and mode, and checks that each preset's target screen is connected and offers the preset's resolution and refresh rate (exit code 1 if anything is off).
 
 For example `SwitchResW.exe --apply 2` applies the second preset, `SwitchResW.exe --scale 100` sets 100% scaling and `SwitchResW.exe --display 2 --res 1920 1080 60` changes the second monitor. Output goes to the parent console, so redirect it if you need to capture it.
 
