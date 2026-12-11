@@ -49,7 +49,7 @@ class Preset
 {
     public string Label = "";
     public int W, H;
-    public int Scale;   // percent, 0 = leave unchanged
+    public int Scale;   // percent, 0 = leave unchanged, -1 = whatever Windows recommends
     public int Hz;      // 0 = keep current
     public string Hotkey = "";   // e.g. "Ctrl+Alt+1"
 
@@ -59,6 +59,7 @@ class Preset
         sb.Append(Label.Length > 0 ? Label.Replace("&", "&&") : W + "x" + H);   // && = literal & in menus
         sb.Append("   \u00B7   ").Append(W).Append(" x ").Append(H);
         if (Scale > 0) sb.Append("  \u00B7  ").Append(Scale).Append("%");
+        else if (Scale < 0) sb.Append("  \u00B7  recommended scale");
         if (Hz > 0) sb.Append("  \u00B7  ").Append(Hz).Append(" Hz");
         if (Hotkey.Length > 0) sb.Append("  \u00B7  ").Append(Hotkey);
         return sb.ToString();
@@ -128,7 +129,7 @@ static class Config
             if (key == "label") cur.Label = val;
             else if (key == "width") cur.W = Num(val);
             else if (key == "height") cur.H = Num(val);
-            else if (key == "scale") cur.Scale = Num(val);
+            else if (key == "scale") cur.Scale = val.ToLowerInvariant().StartsWith("rec") ? -1 : Num(val);
             else if (key == "frequency" || key == "hz") cur.Hz = Num(val);
             else if (key == "hotkey") cur.Hotkey = val;
         }
@@ -448,23 +449,30 @@ static class Switcher
     {
         string err = Display.SetMode(p.W, p.H, p.Hz);
         if (err != null) return err;
-        if (p.Scale <= 0) return null;
+        if (p.Scale == 0) return null;
         return SetScale(p.Scale);
     }
 
     // The display config may still be settling after a mode change, so the recommended scale Windows
     // reports can be stale for a moment. Set, then read back, and retry until it sticks.
+    // pct < 0 means "whatever Windows recommends right now".
     public static string SetScale(int pct)
     {
         string err = null;
         for (int i = 0; i < 8; i++)
         {
-            err = Dpi.Set(pct);
+            int cur, rec, mn, mx;
+            int want = pct;
+            if (pct < 0)
+            {
+                if (!Dpi.Get(out cur, out rec, out mn, out mx)) { err = "Could not read the recommended scale."; Thread.Sleep(400); continue; }
+                want = rec;
+            }
+            err = Dpi.Set(want);
             if (err == null)
             {
-                int cur, rec, mn, mx;
-                if (Dpi.Get(out cur, out rec, out mn, out mx) && cur == pct) return null;
-                err = "Scale did not settle at " + pct + "%.";
+                if (Dpi.Get(out cur, out rec, out mn, out mx) && cur == want && (pct > 0 || rec == want)) return null;
+                err = "Scale did not settle at " + want + "%.";
             }
             Thread.Sleep(400);
         }
@@ -614,7 +622,7 @@ class TrayApp : ApplicationContext
         {
             Preset pp = p;
             ToolStripMenuItem it = new ToolStripMenuItem(p.Text());
-            it.Checked = p.W == w && p.H == h && (p.Hz == 0 || p.Hz == hz) && (p.Scale == 0 || (haveScale && p.Scale == cur));
+            it.Checked = p.W == w && p.H == h && (p.Hz == 0 || p.Hz == hz) && (p.Scale == 0 || (haveScale && (p.Scale < 0 ? cur == rec : p.Scale == cur)));
             it.Click += delegate
             {
                 string err = Switcher.Apply(pp);
@@ -637,7 +645,7 @@ class TrayApp : ApplicationContext
         if (rs.DropDownItems.Count == 0) rs.Enabled = false;
         menu.Items.Add(rs);
 
-        ToolStripMenuItem sc =new ToolStripMenuItem("Scale" + (haveScale ? "  (" + cur + "%)" : ""));
+        ToolStripMenuItem sc = new ToolStripMenuItem("Scale" + (haveScale ? "  (" + cur + "%)" : ""));
         foreach (int v in (haveScale ? Dpi.Steps(mn, mx) : new List<int>()))
         {
             int vv = v;
@@ -842,7 +850,7 @@ static class AboutBox
 // ---------------------------------------------------------------- command line (for testing / scripting)
 static class Cli
 {
-    // SwitchResW --info | --modes | --apply N (1-based preset) | --scale PCT | --res W H [HZ] | --version
+    // SwitchResW --info | --modes | --list-presets | --apply N (1-based preset) | --scale PCT|rec | --res W H [HZ] | --version
     public static int Run(string[] a)
     {
         string c = a[0].ToLowerInvariant();
@@ -863,7 +871,14 @@ static class Cli
             return 0;
         }
         if (c == "--modes") { foreach (string m in Display.ListModes()) Console.WriteLine(m); return 0; }
+        if (c == "--scale" && a.Length > 1 && (a[1].ToLowerInvariant().StartsWith("rec"))) return Report(Switcher.SetScale(-1));
         if (c == "--scale" && a.Length > 1 && int.TryParse(a[1], out n1)) return Report(Dpi.Set(n1));
+        if (c == "--list-presets")
+        {
+            List<Preset> all = Config.Load();
+            for (int i = 0; i < all.Count; i++) Console.WriteLine((i + 1) + ": " + all[i].Text().Replace("&&", "&"));
+            return 0;
+        }
         if (c == "--res" && a.Length > 2 && int.TryParse(a[1], out n1) && int.TryParse(a[2], out n2) &&
             (a.Length < 4 || int.TryParse(a[3], out n3)))
             return Report(Display.SetMode(n1, n2, n3));
@@ -873,7 +888,7 @@ static class Cli
             if (n1 < 1 || n1 > ps.Count) { Console.WriteLine("no such preset"); return 1; }
             return Report(Switcher.Apply(ps[n1 - 1]));
         }
-        Console.WriteLine("usage: SwitchResW [--info | --modes | --apply N | --scale PCT | --res W H [HZ] | --version]");
+        Console.WriteLine("usage: SwitchResW [--info | --modes | --list-presets | --apply N | --scale PCT|rec | --res W H [HZ] | --version]");
         return 2;
     }
 
