@@ -55,6 +55,8 @@ class Preset
     public string Hotkey = "";   // e.g. "Ctrl+Alt+1"
     public int Display;          // monitor number (\\.\DISPLAYn), 0 = the monitor selected in the menu
     public int Orientation = -1; // 0..3 (see Display.Orientation), -1 = leave unchanged
+    public string OnApp = "";    // apply while this process runs (e.g. "game.exe"), restore afterwards
+    public string OnPower = "";  // "ac" or "battery": apply when the power source changes to it
 
     public bool Matches(State s)
     {
@@ -80,6 +82,8 @@ class Preset
         if (Hz > 0) sb.Append("  \u00B7  ").Append(Hz).Append(" Hz");
         if (Orientation > 0 && Orientation < 4) sb.Append("  \u00B7  ").Append(Orientation == 1 ? "portrait" : Orientation == 2 ? "flipped" : "portrait flipped");
         if (Display > 0) sb.Append("  \u00B7  display ").Append(Display);
+        if (OnApp.Length > 0) sb.Append("  \u00B7  with ").Append(OnApp);
+        if (OnPower.Length > 0) sb.Append("  \u00B7  on ").Append(OnPower == "ac" ? "AC power" : "battery");
         if (Hotkey.Length > 0) sb.Append("  \u00B7  ").Append(Hotkey);
         return sb.ToString();
     }
@@ -168,6 +172,8 @@ static class Config
             else if (key == "hotkey") cur.Hotkey = val;
             else if (key == "display" || key == "monitor") cur.Display = Num(val);
             else if (key == "orientation" || key == "rotation") cur.Orientation = ParseOrientation(val);
+            else if (key == "on_app" || key == "app") cur.OnApp = val;
+            else if (key == "on_power" || key == "power") { string pv = val.ToLowerInvariant(); cur.OnPower = pv.StartsWith("bat") ? "battery" : (pv == "ac" || pv.StartsWith("plug") || pv.StartsWith("mains")) ? "ac" : ""; }
         }
         list.RemoveAll(delegate(Preset p) { return p.W <= 0 || p.H <= 0; });
         return list;
@@ -611,7 +617,7 @@ class TrayApp : ApplicationContext
             if (id >= 1 && id <= presets.Count) ApplyPreset(presets[id - 1]);
         };
         watch.Interval = 2000;
-        watch.Tick += delegate { ReloadIfChanged(); };
+        watch.Tick += delegate { ReloadIfChanged(); CheckRules(); CheckPower(); };
         watch.Start();
         IntPtr unused = ui.Handle;   // create a handle so we can marshal events onto the UI thread
         refresh = RefreshIcon;
@@ -687,13 +693,95 @@ class TrayApp : ApplicationContext
     }
 
     // ---- operations shared by every UI
-    public State Read()
+    public State Read() { return Read(target); }
+
+    State Read(string dev)
     {
         State s = new State();
-        Display.Current(target, out s.W, out s.H, out s.Hz);
-        s.Orient = Display.Orientation(target);
-        s.HaveScale = Dpi.Get(target, out s.Cur, out s.Rec, out s.Min, out s.Max);
+        Display.Current(dev, out s.W, out s.H, out s.Hz);
+        s.Orient = Display.Orientation(dev);
+        s.HaveScale = Dpi.Get(dev, out s.Cur, out s.Rec, out s.Min, out s.Max);
         return s;
+    }
+
+    // ---- auto-apply rules (on_app / on_power in the ini)
+    const string AppKey = @"Software\SwitchResW";
+    Preset appRule;          // the on_app preset currently in force
+    string appRuleDev;       // display it was applied to
+    Preset appRuleBefore;    // what to go back to when the app exits
+    PowerLineStatus lastLine = SystemInformation.PowerStatus.PowerLineStatus;
+
+    public bool HasRules
+    {
+        get { foreach (Preset p in presets) if (p.OnApp.Length > 0 || p.OnPower.Length > 0) return true; return false; }
+    }
+
+    public bool RulesEnabled
+    {
+        get
+        {
+            try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(AppKey)) return k == null || !(k.GetValue("AutoRules") is int) || (int)k.GetValue("AutoRules") != 0; }
+            catch { return true; }
+        }
+        set
+        {
+            try { using (RegistryKey k = Registry.CurrentUser.CreateSubKey(AppKey)) k.SetValue("AutoRules", value ? 1 : 0, RegistryValueKind.DWord); }
+            catch { }
+        }
+    }
+
+    static bool IsRunning(string exe)
+    {
+        string name = exe.Trim();
+        if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) name = name.Substring(0, name.Length - 4);
+        if (name.Length == 0) return false;
+        Process[] ps = null;
+        try { ps = Process.GetProcessesByName(name); return ps.Length > 0; }
+        catch { return false; }
+        finally { if (ps != null) foreach (Process p in ps) p.Dispose(); }
+    }
+
+    // Polled every couple of seconds: apply a preset while its app runs, put things back when it exits.
+    void CheckRules()
+    {
+        if (!RulesEnabled) return;
+        if (appRule != null)
+        {
+            if (IsRunning(appRule.OnApp)) return;
+            Preset back = appRuleBefore; string dev = appRuleDev; string name = appRule.OnApp;
+            appRule = null; appRuleBefore = null;
+            string err = Switcher.Apply(dev, back);
+            RefreshIcon();
+            if (err != null) Warn("Could not restore the display after " + name + " closed: " + err);
+            return;
+        }
+        foreach (Preset p in presets)
+        {
+            if (p.OnApp.Length == 0 || !IsRunning(p.OnApp)) continue;
+            bool missing;
+            string dev = DevFor(p, out missing);
+            if (missing) continue;
+            State before = Read(dev);
+            Preset back = new Preset();
+            back.W = before.W; back.H = before.H; back.Hz = before.Hz; back.Orientation = before.Orient;
+            back.Scale = before.HaveScale ? before.Cur : 0;
+            if (p.Matches(before)) { appRule = p; appRuleDev = dev; appRuleBefore = back; return; }   // already there
+            appRule = p; appRuleDev = dev; appRuleBefore = back;
+            ApplyPreset(p);
+            return;
+        }
+    }
+
+    // Power source changed: apply the preset tagged for the new source (an on_app rule in force wins).
+    void CheckPower()
+    {
+        PowerLineStatus now = SystemInformation.PowerStatus.PowerLineStatus;
+        if (now == lastLine || now == PowerLineStatus.Unknown) return;
+        lastLine = now;
+        if (!RulesEnabled || appRule != null) return;
+        string want = now == PowerLineStatus.Online ? "ac" : "battery";
+        foreach (Preset p in presets)
+            if (p.OnPower == want) { ApplyPreset(p); return; }
     }
 
     // Falls back to the primary display if the selected one was unplugged.

@@ -335,6 +335,13 @@ class PopupForm : Form
         au.Click = delegate { TrayApp.SetAutostart(!TrayApp.AutostartOn()); };
         items.Add(au);
 
+        if (app.HasRules)
+        {
+            Item ar = new Item(Kind.Toggle); ar.Text = "Auto-apply rules"; ar.On = app.RulesEnabled;
+            ar.Click = delegate { app.RulesEnabled = !app.RulesEnabled; };
+            items.Add(ar);
+        }
+
         items.Add(ButtonRow(Btn("Save current as preset…", app.SaveCurrentAsPreset), Btn("Edit presets…", app.EditPresets)));
         items.Add(ButtonRow(Btn("About", AboutBox.Show), Btn("Exit", app.Quit)));
     }
