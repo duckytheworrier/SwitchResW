@@ -1,4 +1,4 @@
-// SwitchResW - tiny tray app: switch resolution, refresh rate and DPI scale of your displays.
+﻿// SwitchResW - tiny tray app: switch resolution, refresh rate and DPI scale of your displays.
 // Builds with the csc.exe that ships with Windows (C# 5, .NET Framework 4.x). No install, no dependencies.
 using System;
 using System.Collections.Generic;
@@ -31,14 +31,15 @@ static class Program
     static int Main(string[] args)
     {
         // DPI awareness comes from the embedded manifest (SwitchResW.manifest).
-        if (args.Length > 0) { AttachConsole(-1); return Cli.Run(args); }
+        bool show = args.Length > 0 && args[0].ToLowerInvariant() == "--show";   // start the tray app and open the flyout
+        if (args.Length > 0 && !show) { AttachConsole(-1); return Cli.Run(args); }
 
         bool created;
         using (Mutex m = new Mutex(true, "SwitchResW.SingleInstance", out created))
         {
             if (!created) return 0;
             Application.EnableVisualStyles();
-            Application.Run(new TrayApp());
+            Application.Run(new TrayApp(show));
         }
         return 0;
     }
@@ -66,9 +67,14 @@ class Preset
 
     public string Text()
     {
+        return (Label.Length > 0 ? Label : W + "x" + H) + "   \u00B7   " + Detail();
+    }
+
+    // "3200 x 2000 \u00B7 150% \u00B7 165 Hz \u00B7 hotkey ..." without the label.
+    public string Detail()
+    {
         StringBuilder sb = new StringBuilder();
-        sb.Append(Label.Length > 0 ? Label.Replace("&", "&&") : W + "x" + H);   // && = literal & in menus
-        sb.Append("   \u00B7   ").Append(W).Append(" x ").Append(H);
+        sb.Append(W).Append(" \u00D7 ").Append(H);
         if (Scale > 0) sb.Append("  \u00B7  ").Append(Scale).Append("%");
         else if (Scale < 0) sb.Append("  \u00B7  recommended scale");
         if (Hz > 0) sb.Append("  \u00B7  ").Append(Hz).Append(" Hz");
@@ -588,9 +594,8 @@ class TrayApp : ApplicationContext
     [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
 
     NotifyIcon ni = new NotifyIcon();
-    ContextMenuStrip menu = new ContextMenuStrip();
     Control ui = new Control();
-    MethodInfo showMenu = typeof(NotifyIcon).GetMethod("ShowContextMenu", BindingFlags.Instance | BindingFlags.NonPublic);
+    PopupForm popup;
     MethodInvoker refresh;
     EventHandler onDisplayChanged;
     HotkeyWindow hotkeys = new HotkeyWindow();
@@ -599,7 +604,7 @@ class TrayApp : ApplicationContext
     DateTime iniStamp = DateTime.MinValue;
     string target;   // device name of the display being controlled; null = primary
 
-    public TrayApp()
+    public TrayApp(bool showFlyout)
     {
         hotkeys.Pressed += delegate(int id)
         {
@@ -610,18 +615,24 @@ class TrayApp : ApplicationContext
         watch.Start();
         IntPtr unused = ui.Handle;   // create a handle so we can marshal events onto the UI thread
         refresh = RefreshIcon;
-        ni.ContextMenuStrip = menu;
         ni.Visible = true;
         ni.MouseUp += delegate(object s, MouseEventArgs e)
         {
-            // NotifyIcon only opens its menu on right-click; open it on left-click too.
-            if (e.Button == MouseButtons.Left && showMenu != null) showMenu.Invoke(ni, null);
+            if (e.Button != MouseButtons.Left && e.Button != MouseButtons.Right) return;
+            ToggleFlyout();
         };
-        menu.Opening += delegate { BuildMenu(); };
         onDisplayChanged = delegate { if (ui.IsHandleCreated) ui.BeginInvoke(refresh); };
         SystemEvents.DisplaySettingsChanged += onDisplayChanged;
         RefreshIcon();
         ReloadIfChanged();
+        if (showFlyout) ui.BeginInvoke((MethodInvoker)delegate { ToggleFlyout(); });
+    }
+
+    void ToggleFlyout()
+    {
+        ReloadIfChanged();
+        if (popup == null) popup = new PopupForm(this);
+        popup.Toggle();
     }
 
     protected override void Dispose(bool disposing)
@@ -632,12 +643,30 @@ class TrayApp : ApplicationContext
             ni.Visible = false;
             watch.Dispose(); hotkeys.Dispose();
             if (ni.Icon != null) ni.Icon.Dispose();
-            ni.Dispose(); menu.Dispose(); ui.Dispose();
+            if (popup != null) popup.Dispose();
+            ni.Dispose(); ui.Dispose();
         }
         base.Dispose(disposing);
     }
 
     void Warn(string msg) { ni.ShowBalloonTip(4000, "SwitchResW", msg, ToolTipIcon.Warning); }
+    public void Notify(string msg) { Warn(msg); }
+    public void Quit() { ExitThread(); }
+
+    public List<Preset> Presets { get { return presets; } }
+    public string TargetDev { get { return target; } }
+
+    public void SelectMonitor(Display.Monitor m)
+    {
+        target = m.Primary ? null : m.Dev;
+        RefreshIcon();
+    }
+
+    public void EditPresets()
+    {
+        try { Config.Load(); Process.Start("notepad.exe", "\"" + Config.Path + "\""); }   // Load() creates the file if missing
+        catch (Exception ex) { Warn(ex.Message); }
+    }
 
     // Re-reads the ini when it changes on disk and re-registers the preset hotkeys.
     void ReloadIfChanged()
@@ -658,7 +687,7 @@ class TrayApp : ApplicationContext
     }
 
     // ---- operations shared by every UI
-    State Read()
+    public State Read()
     {
         State s = new State();
         Display.Current(target, out s.W, out s.H, out s.Hz);
@@ -685,7 +714,7 @@ class TrayApp : ApplicationContext
         return null;
     }
 
-    void ApplyPreset(Preset p)
+    public void ApplyPreset(Preset p)
     {
         bool missing;
         string dev = DevFor(p, out missing);
@@ -695,17 +724,17 @@ class TrayApp : ApplicationContext
         RefreshIcon();
     }
 
-    void PickResolution(int w, int h) { ApplyWithConfirm(delegate { return Display.SetMode(target, w, h, 0, -1); }); }   // 0 = keep the current Hz when offered
-    void PickRate(int hz) { State s = Read(); ApplyWithConfirm(delegate { return Display.SetMode(target, s.W, s.H, hz, -1); }); }
+    public void PickResolution(int w, int h) { ApplyWithConfirm(delegate { return Display.SetMode(target, w, h, 0, -1); }); }   // 0 = keep the current Hz when offered
+    public void PickRate(int hz) { State s = Read(); ApplyWithConfirm(delegate { return Display.SetMode(target, s.W, s.H, hz, -1); }); }
 
-    void PickOrientation(int o)
+    public void PickOrientation(int o)
     {
         State s = Read();
         bool swap = (o & 1) != (s.Orient & 1);
         ApplyWithConfirm(delegate { return Display.SetMode(target, swap ? s.H : s.W, swap ? s.W : s.H, 0, o); });
     }
 
-    void PickScale(int pct)
+    public void PickScale(int pct)
     {
         string err = Dpi.Set(target, pct);
         if (err != null) Warn(err);
@@ -757,105 +786,6 @@ class TrayApp : ApplicationContext
         }
     }
 
-    void BuildMenu()
-    {
-        menu.Items.Clear();
-        ReloadIfChanged();
-        ValidateTarget();
-        State s = Read();
-
-        List<Display.Monitor> mons = Display.Monitors();
-        if (mons.Count > 1)
-        {
-            ToolStripMenuItem dm = new ToolStripMenuItem("Display");
-            foreach (Display.Monitor m in mons)
-            {
-                Display.Monitor mm = m;
-                ToolStripMenuItem di = new ToolStripMenuItem(m.Number + ": " + m.Name + (m.Primary ? "  (primary)" : ""));
-                di.Checked = (target == null && m.Primary) || target == m.Dev;
-                di.Click += delegate { target = mm.Primary ? null : mm.Dev; RefreshIcon(); };
-                dm.DropDownItems.Add(di);
-            }
-            menu.Items.Add(dm);
-            menu.Items.Add(new ToolStripSeparator());
-        }
-
-        if (presets.Count == 0)
-        {
-            ToolStripItem none = menu.Items.Add("No presets - edit the config file");
-            none.Enabled = false;
-        }
-        foreach (Preset p in presets)
-        {
-            Preset pp = p;
-            ToolStripMenuItem it = new ToolStripMenuItem(p.Text());
-            it.Checked = p.Matches(s);
-            it.Click += delegate { ApplyPreset(pp); };
-            menu.Items.Add(it);
-        }
-
-        menu.Items.Add(new ToolStripSeparator());
-        ToolStripMenuItem rs = new ToolStripMenuItem("Resolution  (" + s.W + " x " + s.H + ")");
-        foreach (int[] res in Display.Resolutions(target))
-        {
-            int rw = res[0], rh = res[1];
-            ToolStripMenuItem ri = new ToolStripMenuItem(rw + " x " + rh);
-            ri.Checked = rw == s.W && rh == s.H;
-            ri.Click += delegate { PickResolution(rw, rh); };
-            rs.DropDownItems.Add(ri);
-        }
-        if (rs.DropDownItems.Count == 0) rs.Enabled = false;
-        menu.Items.Add(rs);
-
-        ToolStripMenuItem sc = new ToolStripMenuItem("Scale" + (s.HaveScale ? "  (" + s.Cur + "%)" : ""));
-        foreach (int v in (s.HaveScale ? Dpi.Steps(s.Min, s.Max) : new List<int>()))
-        {
-            int vv = v;
-            ToolStripMenuItem si = new ToolStripMenuItem(v + "%" + (v == s.Rec ? "  (recommended)" : ""));
-            si.Checked = s.HaveScale && v == s.Cur;
-            si.Click += delegate { PickScale(vv); };
-            sc.DropDownItems.Add(si);
-        }
-        if (sc.DropDownItems.Count == 0) sc.Enabled = false;
-        menu.Items.Add(sc);
-
-        ToolStripMenuItem fr = new ToolStripMenuItem("Refresh rate  (" + s.Hz + " Hz)");
-        foreach (int r in Display.Rates(target, s.W, s.H))
-        {
-            int rr = r;
-            ToolStripMenuItem ri = new ToolStripMenuItem(r + " Hz");
-            ri.Checked = r == s.Hz;
-            ri.Click += delegate { PickRate(rr); };
-            fr.DropDownItems.Add(ri);
-        }
-        if (fr.DropDownItems.Count == 0) fr.Enabled = false;
-        menu.Items.Add(fr);
-
-        ToolStripMenuItem ro = new ToolStripMenuItem("Rotate  (" + Display.OrientationName(s.Orient) + ")");
-        for (int o = 0; o < 4; o++)
-        {
-            int oo = o;
-            ToolStripMenuItem oi = new ToolStripMenuItem(Display.OrientationName(o));
-            oi.Checked = o == s.Orient;
-            oi.Click += delegate { PickOrientation(oo); };
-            ro.DropDownItems.Add(oi);
-        }
-        menu.Items.Add(ro);
-
-        menu.Items.Add(new ToolStripSeparator());
-        ToolStripMenuItem auto = new ToolStripMenuItem("Start with Windows");
-        auto.Checked = AutostartOn();
-        auto.Click += delegate { SetAutostart(!AutostartOn()); };
-        menu.Items.Add(auto);
-        menu.Items.Add("Save current as preset...", null, delegate { SaveCurrentAsPreset(); });
-        menu.Items.Add("Edit presets...", null, delegate
-        {
-            try { Config.Load(); Process.Start("notepad.exe", "\"" + Config.Path + "\""); }   // Load() creates the file if missing
-            catch (Exception ex) { Warn(ex.Message); }
-        });
-        menu.Items.Add("About", null, delegate { AboutBox.Show(); });
-        menu.Items.Add("Exit", null, delegate { ExitThread(); });
-    }
 
     // Runs a manual display change, then asks "Keep changes?" and reverts after a timeout if unanswered,
     // so a mode the screen cannot show never strands the user.
@@ -875,7 +805,7 @@ class TrayApp : ApplicationContext
         RefreshIcon();
     }
 
-    void SaveCurrentAsPreset()
+    public void SaveCurrentAsPreset()
     {
         State s = Read();
         string name = Prompt.Ask("Save current as preset", "Preset name:", s.W + "x" + s.H);
@@ -886,13 +816,13 @@ class TrayApp : ApplicationContext
         catch (Exception ex) { Warn(ex.Message); }
     }
 
-    static bool AutostartOn()
+    public static bool AutostartOn()
     {
         try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue(RunName) != null; }
         catch { return false; }
     }
 
-    static void SetAutostart(bool on)
+    public static void SetAutostart(bool on)
     {
         try
         {
@@ -1064,7 +994,7 @@ static class Cli
         if (c == "--list-presets")
         {
             List<Preset> all = Config.Load();
-            for (int i = 0; i < all.Count; i++) Console.WriteLine((i + 1) + ": " + all[i].Text().Replace("&&", "&").Replace("·", "|"));
+            for (int i = 0; i < all.Count; i++) Console.WriteLine((i + 1) + ": " + all[i].Text().Replace("·", "|"));
             return 0;
         }
         if (c == "--res" && a.Length > 2 && int.TryParse(a[1], out n1) && int.TryParse(a[2], out n2) &&
