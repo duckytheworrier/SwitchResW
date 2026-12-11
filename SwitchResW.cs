@@ -1,4 +1,4 @@
-// SwitchResW - tiny tray app: switch resolution, refresh rate and DPI scale of the primary display.
+// SwitchResW - tiny tray app: switch resolution, refresh rate and DPI scale of your displays.
 // Builds with the csc.exe that ships with Windows (C# 5, .NET Framework 4.x). No install, no dependencies.
 using System;
 using System.Collections.Generic;
@@ -52,6 +52,17 @@ class Preset
     public int Scale;   // percent, 0 = leave unchanged, -1 = whatever Windows recommends
     public int Hz;      // 0 = keep current
     public string Hotkey = "";   // e.g. "Ctrl+Alt+1"
+    public int Display;          // monitor number (\\.\DISPLAYn), 0 = the monitor selected in the menu
+    public int Orientation = -1; // 0..3 (see Display.Orientation), -1 = leave unchanged
+
+    public bool Matches(State s)
+    {
+        if (W != s.W || H != s.H) return false;
+        if (Hz != 0 && Hz != s.Hz) return false;
+        if (Orientation >= 0 && Orientation != s.Orient) return false;
+        if (Scale == 0) return true;
+        return s.HaveScale && (Scale < 0 ? s.Cur == s.Rec : Scale == s.Cur);
+    }
 
     public string Text()
     {
@@ -61,6 +72,8 @@ class Preset
         if (Scale > 0) sb.Append("  \u00B7  ").Append(Scale).Append("%");
         else if (Scale < 0) sb.Append("  \u00B7  recommended scale");
         if (Hz > 0) sb.Append("  \u00B7  ").Append(Hz).Append(" Hz");
+        if (Orientation > 0 && Orientation < 4) sb.Append("  \u00B7  ").Append(Orientation == 1 ? "portrait" : Orientation == 2 ? "flipped" : "portrait flipped");
+        if (Display > 0) sb.Append("  \u00B7  display ").Append(Display);
         if (Hotkey.Length > 0) sb.Append("  \u00B7  ").Append(Hotkey);
         return sb.ToString();
     }
@@ -88,8 +101,21 @@ static class Config
         int n; return int.TryParse(d.ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out n) ? n : 0;
     }
 
+    // landscape | portrait | landscape-flipped | portrait-flipped, or 0 / 90 / 180 / 270 degrees.
+    static int ParseOrientation(string v)
+    {
+        v = v.ToLowerInvariant().Replace(" ", "").Replace("_", "-");
+        if (v == "landscape" || v == "0") return 0;
+        if (v == "portrait" || v == "90") return 1;
+        if (v == "landscape-flipped" || v == "180") return 2;
+        if (v == "portrait-flipped" || v == "270") return 3;
+        return -1;
+    }
+
+    static readonly string[] OrientNames = { "landscape", "portrait", "landscape-flipped", "portrait-flipped" };
+
     // Appends a preset block to the ini (existing text and comments stay untouched).
-    public static void AddPreset(string name, int w, int h, int scale, int hz)
+    public static void AddPreset(string name, int w, int h, int scale, int hz, int display, int orient)
     {
         name = name.Replace("[", "").Replace("]", "").Replace("\r", " ").Replace("\n", " ").Trim();
         if (name.Length == 0) name = w + "x" + h;
@@ -101,6 +127,8 @@ static class Config
         sb.Append("width=").Append(w).Append("\r\n").Append("height=").Append(h).Append("\r\n");
         if (scale > 0) sb.Append("scale=").Append(scale).Append("%\r\n");
         if (hz > 0) sb.Append("frequency=").Append(hz).Append("hz\r\n");
+        if (display > 0) sb.Append("display=").Append(display).Append("\r\n");
+        if (orient > 0 && orient < 4) sb.Append("orientation=").Append(OrientNames[orient]).Append("\r\n");
         File.AppendAllText(Path, sb.ToString(), new UTF8Encoding(false));
     }
 
@@ -132,6 +160,8 @@ static class Config
             else if (key == "scale") cur.Scale = val.ToLowerInvariant().StartsWith("rec") ? -1 : Num(val);
             else if (key == "frequency" || key == "hz") cur.Hz = Num(val);
             else if (key == "hotkey") cur.Hotkey = val;
+            else if (key == "display" || key == "monitor") cur.Display = Num(val);
+            else if (key == "orientation" || key == "rotation") cur.Orientation = ParseOrientation(val);
         }
         list.RemoveAll(delegate(Preset p) { return p.W <= 0 || p.H <= 0; });
         return list;
@@ -205,7 +235,7 @@ class HotkeyWindow : NativeWindow, IDisposable
 static class Display
 {
     const uint DM_POSITION = 0x20, DM_BITSPERPEL = 0x40000, DM_PELSWIDTH = 0x80000,
-               DM_PELSHEIGHT = 0x100000, DM_DISPLAYFREQUENCY = 0x400000;
+               DM_PELSHEIGHT = 0x100000, DM_DISPLAYFREQUENCY = 0x400000, DM_DISPLAYORIENTATION = 0x80;
     const uint CDS_UPDATEREGISTRY = 1, CDS_TEST = 2;
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -236,21 +266,21 @@ static class Display
         return d;
     }
 
-    public static bool Current(out int w, out int h, out int hz)
+    public static bool Current(string dev, out int w, out int h, out int hz)
     {
         DEVMODE d = NewDm();
-        bool ok = EnumDisplaySettings(null, -1, ref d);
+        bool ok = EnumDisplaySettings(dev, -1, ref d);
         w = (int)d.dmPelsWidth; h = (int)d.dmPelsHeight; hz = (int)d.dmDisplayFrequency;
         return ok;
     }
 
     // Refresh rates the driver offers at the given resolution (ascending).
-    public static List<int> Rates(int w, int h)
+    public static List<int> Rates(string dev, int w, int h)
     {
-        DEVMODE cur = NewDm(); EnumDisplaySettings(null, -1, ref cur);
+        DEVMODE cur = NewDm(); EnumDisplaySettings(dev, -1, ref cur);
         List<int> l = new List<int>();
         DEVMODE m = NewDm();
-        for (int i = 0; EnumDisplaySettings(null, i, ref m); i++)
+        for (int i = 0; EnumDisplaySettings(dev, i, ref m); i++)
         {
             if (m.dmPelsWidth != (uint)w || m.dmPelsHeight != (uint)h || m.dmBitsPerPel != 32 ||
                 m.dmDisplayOrientation != cur.dmDisplayOrientation) continue;
@@ -261,12 +291,12 @@ static class Display
     }
 
     // Every resolution the driver offers (32-bit, current orientation), largest first.
-    public static List<int[]> Resolutions()
+    public static List<int[]> Resolutions(string dev)
     {
-        DEVMODE cur = NewDm(); EnumDisplaySettings(null, -1, ref cur);
+        DEVMODE cur = NewDm(); EnumDisplaySettings(dev, -1, ref cur);
         List<int[]> l = new List<int[]>();
         DEVMODE m = NewDm();
-        for (int i = 0; EnumDisplaySettings(null, i, ref m); i++)
+        for (int i = 0; EnumDisplaySettings(dev, i, ref m); i++)
         {
             if (m.dmBitsPerPel != 32 || m.dmDisplayOrientation != cur.dmDisplayOrientation) continue;
             bool seen = false;
@@ -277,12 +307,12 @@ static class Display
         return l;
     }
 
-    public static List<string> ListModes()
+    public static List<string> ListModes(string dev)
     {
-        DEVMODE cur = NewDm(); EnumDisplaySettings(null, -1, ref cur);
+        DEVMODE cur = NewDm(); EnumDisplaySettings(dev, -1, ref cur);
         SortedDictionary<string, List<int>> map = new SortedDictionary<string, List<int>>();
         DEVMODE m = NewDm();
-        for (int i = 0; EnumDisplaySettings(null, i, ref m); i++)
+        for (int i = 0; EnumDisplaySettings(dev, i, ref m); i++)
         {
             if (m.dmBitsPerPel != 32 || m.dmDisplayOrientation != cur.dmDisplayOrientation) continue;
             string k = m.dmPelsWidth.ToString("D5") + "x" + m.dmPelsHeight.ToString("D5");
@@ -300,34 +330,96 @@ static class Display
         return res;
     }
 
+    // Orientation of a display: 0 = landscape, 1 = portrait, 2 = landscape flipped, 3 = portrait flipped.
+    public static int Orientation(string dev)
+    {
+        DEVMODE d = NewDm();
+        return EnumDisplaySettings(dev, -1, ref d) ? (int)d.dmDisplayOrientation : 0;
+    }
+
+    public static string OrientationName(int o)
+    {
+        return o == 1 ? "Portrait" : o == 2 ? "Landscape (flipped)" : o == 3 ? "Portrait (flipped)" : "Landscape";
+    }
+
+    // w x h is the resulting screen size (what Windows shows). orient: -1 keep, else 0..3.
     // Returns null on success, otherwise an error message.
-    public static string SetMode(int w, int h, int hz)
+    public static string SetMode(string dev, int w, int h, int hz, int orient)
     {
         DEVMODE cur = NewDm();
-        EnumDisplaySettings(null, -1, ref cur);
+        EnumDisplaySettings(dev, -1, ref cur);
         int want = hz > 0 ? hz : (int)cur.dmDisplayFrequency;
+        if (orient < 0 || orient > 3) orient = (int)cur.dmDisplayOrientation;
+        // Rotating by 90 degrees swaps width and height; the driver lists modes in the current orientation.
+        bool swap = ((uint)orient & 1) != (cur.dmDisplayOrientation & 1);
+        int lw = swap ? h : w, lh = swap ? w : h;
 
         DEVMODE best = NewDm(); bool found = false; bool exact = false;
         DEVMODE m = NewDm();
-        for (int i = 0; EnumDisplaySettings(null, i, ref m); i++)
+        for (int i = 0; EnumDisplaySettings(dev, i, ref m); i++)
         {
-            if (m.dmPelsWidth != (uint)w || m.dmPelsHeight != (uint)h || m.dmBitsPerPel != 32 ||
+            if (m.dmPelsWidth != (uint)lw || m.dmPelsHeight != (uint)lh || m.dmBitsPerPel != 32 ||
                 m.dmDisplayOrientation != cur.dmDisplayOrientation) continue;
             if (m.dmDisplayFrequency == (uint)want) { best = m; found = true; exact = true; break; }
             if (!found || m.dmDisplayFrequency > best.dmDisplayFrequency) { best = m; found = true; }
         }
         if (!found) return w + "x" + h + " is not offered by the display driver.";
 
-        if (!exact || best.dmPelsWidth != cur.dmPelsWidth || best.dmPelsHeight != cur.dmPelsHeight ||
-            best.dmDisplayFrequency != cur.dmDisplayFrequency)
+        if (swap) { uint t = best.dmPelsWidth; best.dmPelsWidth = best.dmPelsHeight; best.dmPelsHeight = t; }
+        if (!exact || swap || (uint)orient != cur.dmDisplayOrientation || best.dmPelsWidth != cur.dmPelsWidth ||
+            best.dmPelsHeight != cur.dmPelsHeight || best.dmDisplayFrequency != cur.dmDisplayFrequency)
         {
-            best.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY | DM_BITSPERPEL | DM_POSITION;
+            best.dmDisplayOrientation = (uint)orient;
+            best.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY | DM_BITSPERPEL | DM_POSITION | DM_DISPLAYORIENTATION;
             best.dmPositionX = cur.dmPositionX; best.dmPositionY = cur.dmPositionY;
-            int r = ChangeDisplaySettingsEx(null, ref best, IntPtr.Zero, CDS_TEST, IntPtr.Zero);
-            if (r == 0) r = ChangeDisplaySettingsEx(null, ref best, IntPtr.Zero, CDS_UPDATEREGISTRY, IntPtr.Zero);
+            int r = ChangeDisplaySettingsEx(dev, ref best, IntPtr.Zero, CDS_TEST, IntPtr.Zero);
+            if (r == 0) r = ChangeDisplaySettingsEx(dev, ref best, IntPtr.Zero, CDS_UPDATEREGISTRY, IntPtr.Zero);
             if (r != 0) return "Windows refused the mode (code " + r + ").";
         }
         return null;
+    }
+
+    // ---- monitors
+    public class Monitor
+    {
+        public string Dev;       // \\.\DISPLAY1
+        public int Number;       // 1 from \\.\DISPLAY1
+        public bool Primary;
+        public string Name;      // friendly name from the driver
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct DISPLAY_DEVICE
+    {
+        public int cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+        public int StateFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+    }
+    [DllImport("user32.dll", EntryPoint = "EnumDisplayDevicesW", CharSet = CharSet.Unicode)]
+    static extern bool EnumDisplayDevices(string dev, uint i, ref DISPLAY_DEVICE dd, uint flags);
+
+    // Active monitors, primary first.
+    public static List<Monitor> Monitors()
+    {
+        List<Monitor> l = new List<Monitor>();
+        DISPLAY_DEVICE a = new DISPLAY_DEVICE(); a.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+        for (uint i = 0; EnumDisplayDevices(null, i, ref a, 0); i++)
+        {
+            if ((a.StateFlags & 1) == 0) continue;   // not attached to the desktop
+            Monitor m = new Monitor();
+            m.Dev = a.DeviceName; m.Primary = (a.StateFlags & 4) != 0;
+            string digits = "";
+            foreach (char c in a.DeviceName) if (char.IsDigit(c)) digits += c;
+            int.TryParse(digits, out m.Number);
+            DISPLAY_DEVICE d = new DISPLAY_DEVICE(); d.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+            m.Name = EnumDisplayDevices(a.DeviceName, 0, ref d, 0) ? d.DeviceString : a.DeviceString;
+            l.Add(m);
+        }
+        l.Sort(delegate(Monitor x, Monitor y) { return x.Primary != y.Primary ? (x.Primary ? -1 : 1) : x.Number.CompareTo(y.Number); });
+        return l;
     }
 }
 
@@ -368,10 +460,10 @@ static class Dpi
     // Why the last Get/Set failed (shown by --info).
     public static string Diag = "";
 
-    static bool FindPrimary(out LUID adapter, out uint id)
+    static bool FindSource(string dev, out LUID adapter, out uint id)
     {
         adapter = new LUID(); id = 0;
-        string primary = Screen.PrimaryScreen.DeviceName;
+        string primary = dev ?? Screen.PrimaryScreen.DeviceName;
         uint np, nm;
         int rc = GetDisplayConfigBufferSizes(2, out np, out nm);   // 2 = QDC_ONLY_ACTIVE_PATHS
         if (rc != 0) { Diag = "GetDisplayConfigBufferSizes rc=" + rc; return false; }
@@ -387,16 +479,16 @@ static class Dpi
             if (string.Equals(n.name, primary, StringComparison.OrdinalIgnoreCase))
             { adapter = paths[i].srcAdapter; id = paths[i].srcId; return true; }
         }
-        Diag = "primary display " + primary + " not found among " + np + " active paths";
+        Diag = "display " + primary + " not found among " + np + " active paths";
         return false;
     }
 
     // Current %, recommended %, lowest and highest selectable %.
-    public static bool Get(out int cur, out int rec, out int min, out int max)
+    public static bool Get(string dev, out int cur, out int rec, out int min, out int max)
     {
         cur = rec = min = max = 0;
         LUID a; uint id;
-        if (!FindPrimary(out a, out id)) return false;
+        if (!FindSource(dev, out a, out id)) return false;
         GETDPI g = new GETDPI();
         g.h.type = -3; g.h.size = (uint)Marshal.SizeOf(typeof(GETDPI)); g.h.adapter = a; g.h.id = id;
         int rc2 = GetInfo(ref g);
@@ -420,12 +512,12 @@ static class Dpi
     }
 
     // Returns null on success, otherwise an error message.
-    public static string Set(int pct)
+    public static string Set(string dev, int pct)
     {
         int idx = Array.IndexOf(Vals, pct);
         if (idx < 0) return pct + "% is not a Windows scale step.";
         LUID a; uint id;
-        if (!FindPrimary(out a, out id)) return "Could not find the primary display.";
+        if (!FindSource(dev, out a, out id)) return "Could not find the display.";
         GETDPI g = new GETDPI();
         g.h.type = -3; g.h.size = (uint)Marshal.SizeOf(typeof(GETDPI)); g.h.adapter = a; g.h.id = id;
         if (GetInfo(ref g) != 0) return "Could not read the current scale.";
@@ -445,18 +537,18 @@ static class Dpi
 static class Switcher
 {
     // Applies resolution/Hz first (recommended scale depends on the mode), then scale.
-    public static string Apply(Preset p)
+    public static string Apply(string dev, Preset p)
     {
-        string err = Display.SetMode(p.W, p.H, p.Hz);
+        string err = Display.SetMode(dev, p.W, p.H, p.Hz, p.Orientation);
         if (err != null) return err;
         if (p.Scale == 0) return null;
-        return SetScale(p.Scale);
+        return SetScale(dev, p.Scale);
     }
 
     // The display config may still be settling after a mode change, so the recommended scale Windows
     // reports can be stale for a moment. Set, then read back, and retry until it sticks.
     // pct < 0 means "whatever Windows recommends right now".
-    public static string SetScale(int pct)
+    public static string SetScale(string dev, int pct)
     {
         string err = null;
         for (int i = 0; i < 8; i++)
@@ -465,13 +557,13 @@ static class Switcher
             int want = pct;
             if (pct < 0)
             {
-                if (!Dpi.Get(out cur, out rec, out mn, out mx)) { err = "Could not read the recommended scale."; Thread.Sleep(400); continue; }
+                if (!Dpi.Get(dev, out cur, out rec, out mn, out mx)) { err = "Could not read the recommended scale."; Thread.Sleep(400); continue; }
                 want = rec;
             }
-            err = Dpi.Set(want);
+            err = Dpi.Set(dev, want);
             if (err == null)
             {
-                if (Dpi.Get(out cur, out rec, out mn, out mx) && cur == want && (pct > 0 || rec == want)) return null;
+                if (Dpi.Get(dev, out cur, out rec, out mn, out mx) && cur == want && (pct > 0 || rec == want)) return null;
                 err = "Scale did not settle at " + want + "%.";
             }
             Thread.Sleep(400);
@@ -481,6 +573,13 @@ static class Switcher
 }
 
 // ---------------------------------------------------------------- tray UI
+class State
+{
+    public int W, H, Hz, Orient;
+    public bool HaveScale;
+    public int Cur, Rec, Min, Max;
+}
+
 class TrayApp : ApplicationContext
 {
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -498,15 +597,13 @@ class TrayApp : ApplicationContext
     System.Windows.Forms.Timer watch = new System.Windows.Forms.Timer();
     List<Preset> presets = new List<Preset>();
     DateTime iniStamp = DateTime.MinValue;
+    string target;   // device name of the display being controlled; null = primary
 
     public TrayApp()
     {
         hotkeys.Pressed += delegate(int id)
         {
-            if (id < 1 || id > presets.Count) return;
-            string err = Switcher.Apply(presets[id - 1]);
-            if (err != null) Warn(err);
-            RefreshIcon();
+            if (id >= 1 && id <= presets.Count) ApplyPreset(presets[id - 1]);
         };
         watch.Interval = 2000;
         watch.Tick += delegate { ReloadIfChanged(); };
@@ -560,15 +657,70 @@ class TrayApp : ApplicationContext
         if (bad.Count > 0) Warn("Hotkey not available (invalid or already in use): " + string.Join(", ", bad.ToArray()));
     }
 
+    // ---- operations shared by every UI
+    State Read()
+    {
+        State s = new State();
+        Display.Current(target, out s.W, out s.H, out s.Hz);
+        s.Orient = Display.Orientation(target);
+        s.HaveScale = Dpi.Get(target, out s.Cur, out s.Rec, out s.Min, out s.Max);
+        return s;
+    }
+
+    // Falls back to the primary display if the selected one was unplugged.
+    void ValidateTarget()
+    {
+        if (target == null) return;
+        foreach (Display.Monitor m in Display.Monitors()) if (m.Dev == target) return;
+        target = null;
+    }
+
+    // A preset may name its own display; otherwise it applies to the selected one.
+    string DevFor(Preset p, out bool missing)
+    {
+        missing = false;
+        if (p.Display <= 0) return target;
+        foreach (Display.Monitor m in Display.Monitors()) if (m.Number == p.Display) return m.Dev;
+        missing = true;
+        return null;
+    }
+
+    void ApplyPreset(Preset p)
+    {
+        bool missing;
+        string dev = DevFor(p, out missing);
+        if (missing) { Warn("Display " + p.Display + " is not connected."); return; }
+        string err = Switcher.Apply(dev, p);
+        if (err != null) Warn(err);
+        RefreshIcon();
+    }
+
+    void PickResolution(int w, int h) { ApplyWithConfirm(delegate { return Display.SetMode(target, w, h, 0, -1); }); }   // 0 = keep the current Hz when offered
+    void PickRate(int hz) { State s = Read(); ApplyWithConfirm(delegate { return Display.SetMode(target, s.W, s.H, hz, -1); }); }
+
+    void PickOrientation(int o)
+    {
+        State s = Read();
+        bool swap = (o & 1) != (s.Orient & 1);
+        ApplyWithConfirm(delegate { return Display.SetMode(target, swap ? s.H : s.W, swap ? s.W : s.H, 0, o); });
+    }
+
+    void PickScale(int pct)
+    {
+        string err = Dpi.Set(target, pct);
+        if (err != null) Warn(err);
+        RefreshIcon();
+    }
+
     void RefreshIcon()
     {
-        int w, h, hz, cur, rec, mn, mx;
-        Display.Current(out w, out h, out hz);
-        string scale = Dpi.Get(out cur, out rec, out mn, out mx) ? cur + "%" : "?";
-        string tip = w + "x" + h + " @ " + hz + " Hz  \u00B7  " + scale;
+        ValidateTarget();
+        State s = Read();
+        string scale = s.HaveScale ? s.Cur + "%" : "?";
+        string tip = s.W + "x" + s.H + " @ " + s.Hz + " Hz  ·  " + scale;
         ni.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
         Icon old = ni.Icon;
-        ni.Icon = MakeIcon(scale == "?" ? "?" : cur.ToString());
+        ni.Icon = MakeIcon(s.HaveScale ? s.Cur.ToString() : "?");
         if (old != null) old.Dispose();
     }
 
@@ -609,9 +761,24 @@ class TrayApp : ApplicationContext
     {
         menu.Items.Clear();
         ReloadIfChanged();
-        int w, h, hz, cur, rec, mn, mx;
-        Display.Current(out w, out h, out hz);
-        bool haveScale = Dpi.Get(out cur, out rec, out mn, out mx);   // one query serves the whole menu
+        ValidateTarget();
+        State s = Read();
+
+        List<Display.Monitor> mons = Display.Monitors();
+        if (mons.Count > 1)
+        {
+            ToolStripMenuItem dm = new ToolStripMenuItem("Display");
+            foreach (Display.Monitor m in mons)
+            {
+                Display.Monitor mm = m;
+                ToolStripMenuItem di = new ToolStripMenuItem(m.Number + ": " + m.Name + (m.Primary ? "  (primary)" : ""));
+                di.Checked = (target == null && m.Primary) || target == m.Dev;
+                di.Click += delegate { target = mm.Primary ? null : mm.Dev; RefreshIcon(); };
+                dm.DropDownItems.Add(di);
+            }
+            menu.Items.Add(dm);
+            menu.Items.Add(new ToolStripSeparator());
+        }
 
         if (presets.Count == 0)
         {
@@ -622,57 +789,58 @@ class TrayApp : ApplicationContext
         {
             Preset pp = p;
             ToolStripMenuItem it = new ToolStripMenuItem(p.Text());
-            it.Checked = p.W == w && p.H == h && (p.Hz == 0 || p.Hz == hz) && (p.Scale == 0 || (haveScale && (p.Scale < 0 ? cur == rec : p.Scale == cur)));
-            it.Click += delegate
-            {
-                string err = Switcher.Apply(pp);
-                if (err != null) Warn(err);
-                RefreshIcon();
-            };
+            it.Checked = p.Matches(s);
+            it.Click += delegate { ApplyPreset(pp); };
             menu.Items.Add(it);
         }
 
         menu.Items.Add(new ToolStripSeparator());
-        ToolStripMenuItem rs = new ToolStripMenuItem("Resolution  (" + w + " x " + h + ")");
-        foreach (int[] res in Display.Resolutions())
+        ToolStripMenuItem rs = new ToolStripMenuItem("Resolution  (" + s.W + " x " + s.H + ")");
+        foreach (int[] res in Display.Resolutions(target))
         {
             int rw = res[0], rh = res[1];
             ToolStripMenuItem ri = new ToolStripMenuItem(rw + " x " + rh);
-            ri.Checked = rw == w && rh == h;
-            ri.Click += delegate { ApplyWithConfirm(delegate { return Display.SetMode(rw, rh, 0); }); };   // 0 = keep the current Hz when offered
+            ri.Checked = rw == s.W && rh == s.H;
+            ri.Click += delegate { PickResolution(rw, rh); };
             rs.DropDownItems.Add(ri);
         }
         if (rs.DropDownItems.Count == 0) rs.Enabled = false;
         menu.Items.Add(rs);
 
-        ToolStripMenuItem sc = new ToolStripMenuItem("Scale" + (haveScale ? "  (" + cur + "%)" : ""));
-        foreach (int v in (haveScale ? Dpi.Steps(mn, mx) : new List<int>()))
+        ToolStripMenuItem sc = new ToolStripMenuItem("Scale" + (s.HaveScale ? "  (" + s.Cur + "%)" : ""));
+        foreach (int v in (s.HaveScale ? Dpi.Steps(s.Min, s.Max) : new List<int>()))
         {
             int vv = v;
-            ToolStripMenuItem si = new ToolStripMenuItem(v + "%" + (v == rec ? "  (recommended)" : ""));
-            si.Checked = haveScale && v == cur;
-            si.Click += delegate
-            {
-                string err = Dpi.Set(vv);
-                if (err != null) Warn(err);
-                RefreshIcon();
-            };
+            ToolStripMenuItem si = new ToolStripMenuItem(v + "%" + (v == s.Rec ? "  (recommended)" : ""));
+            si.Checked = s.HaveScale && v == s.Cur;
+            si.Click += delegate { PickScale(vv); };
             sc.DropDownItems.Add(si);
         }
         if (sc.DropDownItems.Count == 0) sc.Enabled = false;
         menu.Items.Add(sc);
 
-        ToolStripMenuItem fr = new ToolStripMenuItem("Refresh rate  (" + hz + " Hz)");
-        foreach (int r in Display.Rates(w, h))
+        ToolStripMenuItem fr = new ToolStripMenuItem("Refresh rate  (" + s.Hz + " Hz)");
+        foreach (int r in Display.Rates(target, s.W, s.H))
         {
             int rr = r;
             ToolStripMenuItem ri = new ToolStripMenuItem(r + " Hz");
-            ri.Checked = r == hz;
-            ri.Click += delegate { ApplyWithConfirm(delegate { return Display.SetMode(w, h, rr); }); };
+            ri.Checked = r == s.Hz;
+            ri.Click += delegate { PickRate(rr); };
             fr.DropDownItems.Add(ri);
         }
         if (fr.DropDownItems.Count == 0) fr.Enabled = false;
         menu.Items.Add(fr);
+
+        ToolStripMenuItem ro = new ToolStripMenuItem("Rotate  (" + Display.OrientationName(s.Orient) + ")");
+        for (int o = 0; o < 4; o++)
+        {
+            int oo = o;
+            ToolStripMenuItem oi = new ToolStripMenuItem(Display.OrientationName(o));
+            oi.Checked = o == s.Orient;
+            oi.Click += delegate { PickOrientation(oo); };
+            ro.DropDownItems.Add(oi);
+        }
+        menu.Items.Add(ro);
 
         menu.Items.Add(new ToolStripSeparator());
         ToolStripMenuItem auto = new ToolStripMenuItem("Start with Windows");
@@ -693,31 +861,28 @@ class TrayApp : ApplicationContext
     // so a mode the screen cannot show never strands the user.
     void ApplyWithConfirm(Func<string> change)
     {
-        int w0, h0, hz0, cur, rec, mn, mx;
-        Display.Current(out w0, out h0, out hz0);
-        int scale0 = Dpi.Get(out cur, out rec, out mn, out mx) ? cur : 0;
+        State a = Read();
         string err = change();
         RefreshIcon();
         if (err != null) { Warn(err); return; }
-        int w1, h1, hz1;
-        Display.Current(out w1, out h1, out hz1);
-        if (w1 == w0 && h1 == h0 && hz1 == hz0) return;   // nothing changed
+        State b = Read();
+        if (a.W == b.W && a.H == b.H && a.Hz == b.Hz && a.Orient == b.Orient) return;   // nothing changed
 
         if (KeepChanges.Ask(15)) return;
-        err = Display.SetMode(w0, h0, hz0);
-        if (err == null && scale0 > 0) err = Switcher.SetScale(scale0);
+        err = Display.SetMode(target, a.W, a.H, a.Hz, a.Orient);
+        if (err == null && a.HaveScale) err = Switcher.SetScale(target, a.Cur);
         if (err != null) Warn("Could not revert: " + err);
         RefreshIcon();
     }
 
     void SaveCurrentAsPreset()
     {
-        int w, h, hz, cur, rec, mn, mx;
-        Display.Current(out w, out h, out hz);
-        int scale = Dpi.Get(out cur, out rec, out mn, out mx) ? cur : 0;
-        string name = Prompt.Ask("Save current as preset", "Preset name:", w + "x" + h);
+        State s = Read();
+        string name = Prompt.Ask("Save current as preset", "Preset name:", s.W + "x" + s.H);
         if (name == null) return;
-        try { Config.AddPreset(name, w, h, scale, hz); Warn("Saved preset \"" + name.Trim() + "\"."); }
+        int display = 0;
+        foreach (Display.Monitor m in Display.Monitors()) if (m.Dev == target && !m.Primary) display = m.Number;
+        try { Config.AddPreset(name, s.W, s.H, s.HaveScale ? s.Cur : 0, s.Hz, display, s.Orient); Warn("Saved preset \"" + name.Trim() + "\"."); }
         catch (Exception ex) { Warn(ex.Message); }
     }
 
@@ -850,18 +1015,41 @@ static class AboutBox
 // ---------------------------------------------------------------- command line (for testing / scripting)
 static class Cli
 {
-    // SwitchResW --info | --modes | --list-presets | --apply N (1-based preset) | --scale PCT|rec | --res W H [HZ] | --version
+    // SwitchResW [--display N] --info | --modes | --list-presets | --displays | --apply N | --scale PCT|rec
+    //                          | --res W H [HZ] | --rotate DEG | --version
     public static int Run(string[] a)
     {
+        // Optional leading "--display N" picks the monitor (\\.\DISPLAYn); default is the primary one.
+        string dev = null;
+        if (a.Length >= 3 && a[0].ToLowerInvariant() == "--display")
+        {
+            int dn;
+            if (!int.TryParse(a[1], out dn)) { Console.WriteLine("bad display number"); return 2; }
+            dev = DevByNumber(dn);
+            if (dev == null) { Console.WriteLine("display " + dn + " is not connected"); return 1; }
+            string[] rest = new string[a.Length - 2];
+            Array.Copy(a, 2, rest, 0, rest.Length);
+            a = rest;
+        }
         string c = a[0].ToLowerInvariant();
         int n1 = 0, n2 = 0, n3 = 0;
         if (c == "--version") { Console.WriteLine("SwitchResW " + Assembly.GetExecutingAssembly().GetName().Version.ToString(3)); return 0; }
+        if (c == "--displays")
+        {
+            foreach (Display.Monitor m in Display.Monitors())
+            {
+                int w, h, hz;
+                Display.Current(m.Dev, out w, out h, out hz);
+                Console.WriteLine("{0}: {1}{2}  {3}x{4} @ {5}Hz", m.Number, m.Name, m.Primary ? " (primary)" : "", w, h, hz);
+            }
+            return 0;
+        }
         if (c == "--info")
         {
             int w, h, hz, cur, rec, mn, mx;
-            Display.Current(out w, out h, out hz);
-            Console.WriteLine("mode {0}x{1} @ {2}Hz", w, h, hz);
-            if (Dpi.Get(out cur, out rec, out mn, out mx))
+            Display.Current(dev, out w, out h, out hz);
+            Console.WriteLine("mode {0}x{1} @ {2}Hz, {3}", w, h, hz, Display.OrientationName(Display.Orientation(dev)).ToLowerInvariant());
+            if (Dpi.Get(dev, out cur, out rec, out mn, out mx))
             {
                 List<string> s = new List<string>();
                 foreach (int v in Dpi.Steps(mn, mx)) s.Add(v.ToString());
@@ -870,26 +1058,42 @@ static class Cli
             else Console.WriteLine("scale: unavailable (" + Dpi.Diag + ")");
             return 0;
         }
-        if (c == "--modes") { foreach (string m in Display.ListModes()) Console.WriteLine(m); return 0; }
-        if (c == "--scale" && a.Length > 1 && (a[1].ToLowerInvariant().StartsWith("rec"))) return Report(Switcher.SetScale(-1));
-        if (c == "--scale" && a.Length > 1 && int.TryParse(a[1], out n1)) return Report(Dpi.Set(n1));
+        if (c == "--modes") { foreach (string m in Display.ListModes(dev)) Console.WriteLine(m); return 0; }
+        if (c == "--scale" && a.Length > 1 && a[1].ToLowerInvariant().StartsWith("rec")) return Report(Switcher.SetScale(dev, -1));
+        if (c == "--scale" && a.Length > 1 && int.TryParse(a[1], out n1)) return Report(Dpi.Set(dev, n1));
         if (c == "--list-presets")
         {
             List<Preset> all = Config.Load();
-            for (int i = 0; i < all.Count; i++) Console.WriteLine((i + 1) + ": " + all[i].Text().Replace("&&", "&"));
+            for (int i = 0; i < all.Count; i++) Console.WriteLine((i + 1) + ": " + all[i].Text().Replace("&&", "&").Replace("·", "|"));
             return 0;
         }
         if (c == "--res" && a.Length > 2 && int.TryParse(a[1], out n1) && int.TryParse(a[2], out n2) &&
             (a.Length < 4 || int.TryParse(a[3], out n3)))
-            return Report(Display.SetMode(n1, n2, n3));
+            return Report(Display.SetMode(dev, n1, n2, n3, -1));
+        if (c == "--rotate" && a.Length > 1 && int.TryParse(a[1], out n1) && n1 % 90 == 0)
+        {
+            int o = (n1 / 90) % 4, w, h, hz;
+            Display.Current(dev, out w, out h, out hz);
+            bool swap = (o & 1) != (Display.Orientation(dev) & 1);
+            return Report(Display.SetMode(dev, swap ? h : w, swap ? w : h, 0, o));
+        }
         if (c == "--apply" && a.Length > 1 && int.TryParse(a[1], out n1))
         {
             List<Preset> ps = Config.Load();
             if (n1 < 1 || n1 > ps.Count) { Console.WriteLine("no such preset"); return 1; }
-            return Report(Switcher.Apply(ps[n1 - 1]));
+            Preset p = ps[n1 - 1];
+            if (p.Display > 0) { dev = DevByNumber(p.Display); if (dev == null) { Console.WriteLine("display " + p.Display + " is not connected"); return 1; } }
+            return Report(Switcher.Apply(dev, p));
         }
-        Console.WriteLine("usage: SwitchResW [--info | --modes | --list-presets | --apply N | --scale PCT|rec | --res W H [HZ] | --version]");
+        Console.WriteLine("usage: SwitchResW [--display N] [--info | --modes | --displays | --list-presets | --apply N |");
+        Console.WriteLine("                   --scale PCT|rec | --res W H [HZ] | --rotate 0|90|180|270 | --version]");
         return 2;
+    }
+
+    static string DevByNumber(int n)
+    {
+        foreach (Display.Monitor m in Display.Monitors()) if (m.Number == n) return m.Dev;
+        return null;
     }
 
     static int Report(string err) { Console.WriteLine(err ?? "ok"); return err == null ? 0 : 1; }
