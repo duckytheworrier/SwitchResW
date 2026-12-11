@@ -718,7 +718,7 @@ class PopupForm : Form
         {
             Chip c = it.Chips[i];
             c.R = new Rectangle(x0 + i * (tw + gap), y0 + S(2), tw, th2 - S(4));
-            c.AltR = new Rectangle(c.R.Right - S(26), c.R.Y + S(4), S(22), S(22));
+            c.AltR = new Rectangle(c.R.Right - S(24), c.R.Y + S(5), S(18), S(18));
         }
         return th2 + S(4);
     }
@@ -1069,15 +1069,20 @@ class PopupForm : Form
         DrawPencil(g, new Rectangle(c.AltR.X, c.AltR.Y + oy, c.AltR.Width, c.AltR.Height), hvAlt ? th.Accent : th.Sub, hvAlt);
     }
 
+    // A small outlined pencil, drawn on a 12-unit grid and scaled to the hit box.
     void DrawPencil(Graphics g, Rectangle r, Color c, bool hv)
     {
         if (hv) Fill(g, r, th.Hover, S(5));
-        int cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2, d = S(5);
-        using (Pen p = new Pen(c, Math.Max(1.5f, S(1.6f))))
+        float k = S(0.75f);                                   // 12 units -> about 9 logical px
+        float ox = r.X + r.Width / 2f - 6f * k, oy = r.Y + r.Height / 2f - 6f * k;
+        Func<float, float, PointF> P = delegate(float x, float y) { return new PointF(ox + x * k, oy + y * k); };
+        using (Pen p = new Pen(c, Math.Max(1.2f, S(1.2f))))
         {
-            p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
-            g.DrawLine(p, cx - d, cy + d, cx + d, cy - d);                       // the pencil body
-            g.DrawLine(p, cx - d - S(2), cy + d + S(2), cx - d + S(2), cy + d + S(2));   // the line under it
+            p.LineJoin = LineJoin.Round; p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+            // body, running from the top-right eraser end down to the tip at the bottom-left
+            g.DrawPolygon(p, new PointF[] { P(8.2f, 0.6f), P(11.4f, 3.8f), P(4.6f, 10.6f), P(1.4f, 7.4f) });
+            g.DrawLine(p, P(6.4f, 2.4f), P(9.6f, 5.6f));      // band between eraser and body
+            g.DrawPolygon(p, new PointF[] { P(1.4f, 7.4f), P(4.6f, 10.6f), P(0.6f, 11.4f) });   // sharpened tip
         }
     }
 
