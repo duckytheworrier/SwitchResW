@@ -231,6 +231,7 @@ class HotkeyWindow : NativeWindow, IDisposable
                 if (haveKey) return false;
                 Keys k;
                 string name = (p.Length == 1 && char.IsDigit(p[0])) ? "D" + p : p;
+                if (p.Length > 1 && char.IsDigit(p[0])) return false;   // Enum.TryParse would accept raw key codes
                 if (!Enum.TryParse<Keys>(name, true, out k) || k == Keys.None) return false;
                 vk = (uint)k; haveKey = true;
             }
@@ -780,7 +781,7 @@ class TrayApp : ApplicationContext
     // Polled every couple of seconds: apply a preset while its app runs, put things back when it exits.
     void CheckRules()
     {
-        if (!RulesEnabled) return;
+        if (!RulesEnabled && appRule == null) return;   // rules switched off mid-rule: still restore once the app exits
         if (appRule != null)
         {
             if (IsRunning(appRule.OnApp)) return;
@@ -1009,7 +1010,7 @@ static class Cli
             return Report(Display.SetMode(dev, n1, n2, n3, -1));
         if (c == "--rotate" && a.Length > 1 && int.TryParse(a[1], out n1) && n1 % 90 == 0)
         {
-            int o = (n1 / 90) % 4, w, h, hz;
+            int o = ((n1 / 90) % 4 + 4) % 4, w, h, hz;
             Display.Current(dev, out w, out h, out hz);
             bool swap = (o & 1) != (Display.Orientation(dev) & 1);
             return Report(Display.SetMode(dev, swap ? h : w, swap ? w : h, 0, o));

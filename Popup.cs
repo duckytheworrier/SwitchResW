@@ -17,7 +17,6 @@ using Microsoft.Win32;
 static class Dpix
 {
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
-    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
     [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
     [StructLayout(LayoutKind.Sequential)] struct MONITORINFO { public int cbSize; public RECT rcMonitor, rcWork; public uint flags; }
@@ -26,7 +25,6 @@ static class Dpix
     [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO mi);
 
     public static readonly IntPtr PerMonitor = new IntPtr(-4);    // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
-    public static readonly IntPtr SystemAware = new IntPtr(-2);   // DPI_AWARENESS_CONTEXT_SYSTEM_AWARE
 
     // Returns the previous context (Zero if the OS has no such API).
     public static IntPtr Set(IntPtr ctx)
@@ -35,9 +33,20 @@ static class Dpix
     }
     public static void Restore(IntPtr old) { if (old != IntPtr.Zero) Set(old); }
 
-    public static int For(IntPtr h)
+    [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr m, int type, out uint dx, out uint dy);
+
+    // DPI of the monitor under a point, so a window can be sized for the monitor it is about to land on.
+    public static int ForPoint(Point pt)
     {
-        try { uint d = GetDpiForWindow(h); return d == 0 ? 96 : (int)d; } catch { return 96; }
+        try
+        {
+            POINT p; p.X = pt.X; p.Y = pt.Y;
+            uint dx, dy;
+            IntPtr m = MonitorFromPoint(p, 2);
+            if (m != IntPtr.Zero && GetDpiForMonitor(m, 0, out dx, out dy) == 0 && dx > 0) return (int)dx;
+        }
+        catch { }
+        return 96;
     }
 
     // Cursor position and the work area (screen minus taskbar) of the monitor under it, in the thread's DPI context.
@@ -310,7 +319,7 @@ class PopupForm : Form
     void Rebuild(bool entering)
     {
         if (page == "edit" && draft != null) { draft.Label = nameBox.Text.Trim(); draft.OnApp = appBox.Text.Trim(); }
-        sc = Dpix.For(Handle) / 96f;
+        sc = Dpix.ForPoint(anchor) / 96f;
         th = Theme.Current();
         MakeFonts();
         if (page == "res") BuildResolutionPage();

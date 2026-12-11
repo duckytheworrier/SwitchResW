@@ -75,7 +75,7 @@ class ConfirmForm : Form
     protected override void OnLoad(EventArgs e)
     {
         base.OnLoad(e);
-        sc = Dpix.For(Handle) / 96f;
+        sc = Dpix.ForPoint(Dpix.CursorPos()) / 96f;
         fTitle = new Font("Segoe UI", S(16), FontStyle.Bold, GraphicsUnit.Pixel);
         fText = new Font("Segoe UI", S(13), FontStyle.Regular, GraphicsUnit.Pixel);
         fBold = new Font("Segoe UI", S(13), FontStyle.Bold, GraphicsUnit.Pixel);
