@@ -20,8 +20,8 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("SwitchResW (open source, MIT)")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Duc Dao. MIT License.")]
 [assembly: AssemblyDescription("Switch display resolution, refresh rate and DPI scale from the tray")]
-[assembly: AssemblyVersion("2.0.0.0")]
-[assembly: AssemblyFileVersion("2.0.0.0")]
+[assembly: AssemblyVersion("2.1.0.0")]
+[assembly: AssemblyFileVersion("2.1.0.0")]
 
 static class Program
 {
@@ -59,6 +59,29 @@ class Preset
 
     public Preset Clone() { return (Preset)MemberwiseClone(); }
 
+    // "a.exe, A.exe,, b.exe " -> "a.exe, b.exe": trimmed, no empties, no duplicates
+    public static string NormalizeApps(string s)
+    {
+        List<string> keep = new List<string>();
+        foreach (string part in (s ?? "").Split(','))
+        {
+            string n = part.Trim();
+            if (n.Length == 0) continue;
+            bool dup = false;
+            foreach (string k in keep) if (string.Equals(k, n, StringComparison.OrdinalIgnoreCase)) { dup = true; break; }
+            if (!dup) keep.Add(n);
+        }
+        return string.Join(", ", keep.ToArray());
+    }
+
+    // "game.exe" for one app, "game.exe +2" for three
+    string AppSummary()
+    {
+        string[] a = OnApp.Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+        if (a.Length == 0) return "";
+        return a[0].Trim() + (a.Length > 1 ? " +" + (a.Length - 1) : "");
+    }
+
     public bool Matches(State s)
     {
         if (W != s.W || H != s.H) return false;
@@ -83,7 +106,7 @@ class Preset
         if (Hz > 0) sb.Append("  \u00B7  ").Append(Hz).Append(" Hz");
         if (Orientation > 0 && Orientation < 4) sb.Append("  \u00B7  ").Append(Orientation == 1 ? "portrait" : Orientation == 2 ? "flipped" : "portrait flipped");
         if (Display > 0) sb.Append("  \u00B7  display ").Append(Display);
-        if (OnApp.Length > 0) sb.Append("  \u00B7  with ").Append(OnApp);
+        if (OnApp.Length > 0) sb.Append("  \u00B7  with ").Append(AppSummary());
         if (OnPower.Length > 0) sb.Append("  \u00B7  on ").Append(OnPower == "ac" ? "AC power" : "battery");
         return sb.ToString();
     }
@@ -181,7 +204,7 @@ static class Config
             else if (key == "frequency" || key == "hz") cur.Hz = Num(val);
             else if (key == "display" || key == "monitor") cur.Display = Num(val);
             else if (key == "orientation" || key == "rotation") cur.Orientation = ParseOrientation(val);
-            else if (key == "on_app" || key == "app") cur.OnApp = val;
+            else if (key == "on_app" || key == "app") cur.OnApp = Preset.NormalizeApps(val);
             else if (key == "on_power" || key == "power") { string pv = val.ToLowerInvariant(); cur.OnPower = pv.StartsWith("bat") ? "battery" : (pv == "ac" || pv.StartsWith("plug") || pv.StartsWith("mains")) ? "ac" : ""; }
         }
         list.RemoveAll(delegate(Preset p) { return p.W <= 0 || p.H <= 0; });
@@ -665,6 +688,8 @@ class TrayApp : ApplicationContext
     Preset appRule;          // the on_app preset currently in force
     string appRuleDev;       // display it was applied to
     Preset appRuleBefore;    // what to go back to when the app exits
+    int appGoneSince;        // tick when the app was first seen gone (0 = still running)
+    const int RestoreDelayMs = 5000;   // wait this long before restoring, so a launcher handing over to a game doesn't flip the display
     PowerLineStatus lastLine = SystemInformation.PowerStatus.PowerLineStatus;
 
     public bool HasRules
@@ -686,15 +711,40 @@ class TrayApp : ApplicationContext
         }
     }
 
+    // exe may be a comma-separated list: true if any of them is running
     static bool IsRunning(string exe)
     {
-        string name = exe.Trim();
-        if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) name = name.Substring(0, name.Length - 4);
-        if (name.Length == 0) return false;
-        Process[] ps = null;
-        try { ps = Process.GetProcessesByName(name); return ps.Length > 0; }
-        catch { return false; }
-        finally { if (ps != null) foreach (Process p in ps) p.Dispose(); }
+        foreach (string part in exe.Split(','))
+        {
+            string name = part.Trim();
+            if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) name = name.Substring(0, name.Length - 4);
+            if (name.Length == 0) continue;
+            Process[] ps = null;
+            try { ps = Process.GetProcessesByName(name); if (ps.Length > 0) return true; }
+            catch { }
+            finally { if (ps != null) foreach (Process p in ps) p.Dispose(); }
+        }
+        return false;
+    }
+
+    // Executable names of running programs that have a window, for the editor's picker.
+    public static List<string> RunningApps()
+    {
+        List<string> names = new List<string>();
+        int self = Process.GetCurrentProcess().Id;
+        foreach (Process p in Process.GetProcesses())
+        {
+            try
+            {
+                if (p.Id == self || p.MainWindowHandle == IntPtr.Zero || p.MainWindowTitle.Length == 0) continue;
+                string n = p.ProcessName + ".exe";
+                if (!names.Exists(delegate(string x) { return string.Equals(x, n, StringComparison.OrdinalIgnoreCase); })) names.Add(n);
+            }
+            catch { }
+            finally { p.Dispose(); }
+        }
+        names.Sort(StringComparer.OrdinalIgnoreCase);
+        return names;
     }
 
     // Polled every couple of seconds: apply a preset while its app runs, put things back when it exits.
@@ -703,7 +753,10 @@ class TrayApp : ApplicationContext
         if (!RulesEnabled && appRule == null) return;   // rules switched off mid-rule: still restore once the app exits
         if (appRule != null)
         {
-            if (IsRunning(appRule.OnApp)) return;
+            if (IsRunning(appRule.OnApp)) { appGoneSince = 0; return; }
+            if (appGoneSince == 0) { appGoneSince = Environment.TickCount | 1; return; }
+            if (unchecked(Environment.TickCount - appGoneSince) < RestoreDelayMs) return;
+            appGoneSince = 0;
             Preset back = appRuleBefore; string dev = appRuleDev; string name = appRule.OnApp;
             appRule = null; appRuleBefore = null;
             string err = Switcher.Apply(dev, back);
@@ -722,7 +775,7 @@ class TrayApp : ApplicationContext
             back.W = before.W; back.H = before.H; back.Hz = before.Hz; back.Orientation = before.Orient;
             back.Scale = before.HaveScale ? before.Cur : 0;
             if (p.Matches(before)) { appRule = p; appRuleDev = dev; appRuleBefore = back; return; }   // already there
-            appRule = p; appRuleDev = dev; appRuleBefore = back;
+            appRule = p; appRuleDev = dev; appRuleBefore = back; appGoneSince = 0;
             ApplyPreset(p);
             return;
         }
@@ -901,6 +954,7 @@ static class Cli
             }
             return 0;
         }
+        if (c == "--selftest") return SelfTest();
         if (c == "--info")
         {
             int w, h, hz, cur, rec, mn, mx;
@@ -942,9 +996,47 @@ static class Cli
             if (p.Display > 0) { dev = DevByNumber(p.Display); if (dev == null) { Console.WriteLine("display " + p.Display + " is not connected"); return 1; } }
             return Report(Switcher.Apply(dev, p));
         }
-        Console.WriteLine("usage: SwitchResW [--display N] [--info | --modes | --displays | --list-presets | --apply N |");
+        Console.WriteLine("usage: SwitchResW [--display N] [--info | --modes | --displays | --list-presets | --apply N | --selftest |");
         Console.WriteLine("                   --scale PCT|rec | --res W H [HZ] | --rotate 0|90|180|270 | --version]");
         return 2;
+    }
+
+    // Read-only check of the multi-monitor setup: lists every screen and checks each preset's target. Exit 0 = no warnings.
+    static int SelfTest()
+    {
+        int warns = 0;
+        List<Display.Monitor> mons = Display.Monitors();
+        Console.WriteLine("Screens connected: " + mons.Count);
+        foreach (Display.Monitor m in mons)
+        {
+            int w, h, hz, cur, rec, mn, mx;
+            Display.Current(m.Dev, out w, out h, out hz);
+            string scale = Dpi.Get(m.Dev, out cur, out rec, out mn, out mx) ? cur + "% (recommended " + rec + "%)" : "scale unavailable";
+            Console.WriteLine("  Screen {0}{1}: {2}  [{3}]", m.Number, m.Primary ? " (primary)" : "", m.Name, m.Dev);
+            Console.WriteLine("    now {0}x{1} @ {2}Hz, {3}, {4}; {5} resolutions available",
+                w, h, hz, Display.OrientationName(Display.Orientation(m.Dev)).ToLowerInvariant(), scale, Display.Resolutions(m.Dev).Count);
+        }
+
+        List<Preset> ps = Config.Load();
+        Console.WriteLine("Presets: " + ps.Count);
+        for (int i = 0; i < ps.Count; i++)
+        {
+            Preset p = ps[i];
+            string target = p.Display > 0 ? DevByNumber(p.Display) : (mons.Count > 0 ? mons[0].Dev : null);
+            string where = p.Display > 0 ? "screen " + p.Display : "selected screen";
+            string verdict = "ok";
+            if (target == null) { verdict = "WARN: screen " + p.Display + " is not connected, this preset would be skipped"; warns++; }
+            else
+            {
+                bool res = false;
+                foreach (int[] r in Display.Resolutions(target)) if (r[0] == p.W && r[1] == p.H) { res = true; break; }
+                if (!res && p.Orientation <= 0) { verdict = "WARN: " + p.W + "x" + p.H + " is not offered by that screen"; warns++; }
+                else if (p.Hz > 0 && res && !Display.Rates(target, p.W, p.H).Contains(p.Hz)) { verdict = "WARN: " + p.Hz + " Hz is not offered at " + p.W + "x" + p.H; warns++; }
+            }
+            Console.WriteLine("  {0}: {1} -> {2}: {3}", i + 1, p.Text().Replace("·", "|"), where, verdict);
+        }
+        Console.WriteLine(warns == 0 ? "Self-test passed." : "Self-test finished with " + warns + " warning(s).");
+        return warns == 0 ? 0 : 1;
     }
 
     static string DevByNumber(int n)

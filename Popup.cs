@@ -220,7 +220,7 @@ class PopupForm : Form
         AutoScaleMode = AutoScaleMode.None;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
         nameBox = MakeBox(24);
-        appBox = MakeBox(40);
+        appBox = MakeBox(200);
         Controls.Add(nameBox);
         Controls.Add(appBox);
     }
@@ -290,7 +290,7 @@ class PopupForm : Form
             page = "main"; scroll = 0; hot = -1; wasActive = false; error = ""; pickForDraft = false;
             IntPtr h = Handle;   // create the window and the text boxes while per-monitor aware
             IntPtr b1 = nameBox.Handle, b2 = appBox.Handle;
-            if (!cueSet) { SendMessage(b2, 0x1501, IntPtr.Zero, "e.g. game.exe"); cueSet = true; }   // EM_SETCUEBANNER
+            if (!cueSet) { SendMessage(b2, 0x1501, IntPtr.Zero, "e.g. game.exe, other.exe"); cueSet = true; }   // EM_SETCUEBANNER
             anchor = Dpix.CursorPos();
             Rebuild(true);
             Show();
@@ -325,6 +325,7 @@ class PopupForm : Form
         if (page == "res") BuildResolutionPage();
         else if (page == "edit") BuildEditPage();
         else if (page == "about") BuildAboutPage();
+        else if (page == "apps") BuildAppsPage();
         else BuildMainPage();
         DoLayout();
         if (entering && page == "res") CenterOnCurrent();
@@ -519,6 +520,11 @@ class PopupForm : Form
 
         items.Add(Cap("AUTO-APPLY (OPTIONAL)"));
         Item af = new Item(Kind.Field); af.Box = appBox; items.Add(af);
+        Item hint = Cap("Comma-separated. First matching preset wins.");
+        hint.Plain = true; items.Add(hint);
+        Item pick = new Item(Kind.Nav); pick.Text = "Pick a running app"; pick.Sub = "add to the list";
+        pick.Click = delegate { Go("apps"); };
+        items.Add(pick);
         Item pw = new Item(Kind.Chips); pw.Text = "Power";
         pw.Chips.Add(DraftChip("Off", draft.OnPower.Length == 0, delegate { draft.OnPower = ""; }));
         pw.Chips.Add(DraftChip("On AC", draft.OnPower == "ac", delegate { draft.OnPower = "ac"; }));
@@ -552,10 +558,35 @@ class PopupForm : Form
 
     void SaveDraft()
     {
-        draft.Label = nameBox.Text.Trim(); draft.OnApp = appBox.Text.Trim();
+        draft.Label = nameBox.Text.Trim(); draft.OnApp = Preset.NormalizeApps(appBox.Text);
         if (draft.Label.Length == 0) draft.Label = draft.W + "x" + draft.H;
         app.SavePresetAt(draftIndex, draft);
         page = "main"; scroll = 0; error = "";
+    }
+
+    // Running programs with a window; a click adds the app to the draft's list, or removes it if already there.
+    void BuildAppsPage()
+    {
+        items.Clear();
+        sticky = new Item(Kind.Back); sticky.Text = "Pick a running app";
+        sticky.Click = delegate { Go("edit"); };
+        List<string> listed = new List<string>(Preset.NormalizeApps(appBox.Text).Split(new string[] { ", " }, StringSplitOptions.RemoveEmptyEntries));
+        foreach (string name in TrayApp.RunningApps())
+        {
+            string n = name;
+            Item it = new Item(Kind.Option);
+            it.Text = n;
+            it.On = listed.Exists(delegate(string x) { return string.Equals(x, n, StringComparison.OrdinalIgnoreCase); });
+            it.Click = delegate
+            {
+                if (it.On) listed.RemoveAll(delegate(string x) { return string.Equals(x, n, StringComparison.OrdinalIgnoreCase); });
+                else listed.Add(n);
+                appBox.Text = string.Join(", ", listed.ToArray());
+                Go("edit");
+            };
+            items.Add(it);
+        }
+        if (items.Count == 0) { Item e = Cap("No running apps with a window found."); e.Plain = true; items.Add(e); }
     }
 
     void BuildAboutPage()
