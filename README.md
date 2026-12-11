@@ -37,13 +37,12 @@ Nothing to install: it uses the .NET Framework that ships with Windows.
 - **Refresh rate, Scale and Rotate chips:** change one setting at a time. Scale lists the steps Windows allows at the current resolution and shows the recommended one.
 - **Keep changes? prompt:** after a manual resolution, refresh rate or rotation change, a themed 15-second countdown reverts the change unless you click **Keep changes**, so a mode your screen can't show never strands you.
 - **Multiple monitors:** with more than one display, a **Display** row picks which one the flyout controls. Presets can name a monitor with `display=2`.
-- **Shortcuts:** in the preset editor, click **Shortcut** and press a Ctrl/Alt combination, for example Ctrl+Alt+1. It applies that preset from anywhere.
 - **Auto-apply rules:** in the editor, set an app name (applied while it runs, restored when it exits) or a power source (AC or battery). A toggle in the flyout turns rules off.
-- **Preset editor:** name, resolution, refresh rate, scale, shortcut and rules, all in the flyout. **Use current display** copies what you have right now.
+- **Preset editor:** name, resolution, refresh rate, scale and rules, all in the flyout. **Use current display** copies what you have right now.
 - **Tray icon:** shows the current scale as a number; hover to see resolution, refresh rate and scale.
 - **Your own presets:** the editor writes `SwitchResW.ini`; you can still edit that text file (hidden options like `display` and `orientation` live there). Changes are picked up within a couple of seconds.
 - **Start with Windows** toggle and an **About** page inside the flyout.
-- **Command line:** `--apply`, `--scale`, `--res`, `--rotate`, `--info`, `--modes`, `--displays`, `--list-presets` for scripts and hotkey tools.
+- **Command line:** `--apply`, `--scale`, `--res`, `--rotate`, `--info`, `--modes`, `--displays`, `--list-presets` for scripts.
 
 ## Presets
 
@@ -76,7 +75,6 @@ More optional keys, per preset:
 | Key | Example | Meaning |
 |---|---|---|
 | `scale` | `recommended` | Use whatever scale Windows recommends at that resolution (instead of a fixed %). |
-| `hotkey` | `Ctrl+Alt+1` | Global shortcut. Needs at least one of Ctrl, Alt, Shift, Win plus a key (`A`-`Z`, `0`-`9`, `F1`-`F24`, ...). If the combination is taken, you get a notification. |
 | `display` | `2` | Apply to monitor 2 (`\\.\DISPLAY2`) instead of the one selected in the flyout. `--displays` lists the numbers. |
 | `orientation` | `portrait` | `landscape`, `portrait`, `landscape-flipped`, `portrait-flipped` (or 0, 90, 180, 270). `width` and `height` are the resulting screen size. |
 | `on_app` | `game.exe` | Apply while that process is running, then restore the previous mode when it exits. |
@@ -88,7 +86,6 @@ width=2560
 height=1600
 scale=125%
 frequency=165hz
-hotkey=Ctrl+Alt+2
 on_app=eldenring.exe
 
 [Saver]

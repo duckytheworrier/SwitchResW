@@ -152,7 +152,7 @@ class Chip
 
     // preset tiles only
     public bool Tile, Empty;
-    public string L1 = "", L2 = "", L3 = "";
+    public string L1 = "", L2 = "";
     public Action Alt;        // the pencil icon (edit)
     public Rectangle AltR;
 }
@@ -208,7 +208,7 @@ class PopupForm : Form
     // preset editor state
     Preset draft;
     int draftIndex = -1;
-    bool pickForDraft, capturing, deleteArmed;
+    bool pickForDraft, deleteArmed;
     string error = "";
 
     public PopupForm(TrayApp app)
@@ -273,7 +273,7 @@ class PopupForm : Form
     public void HidePopup()
     {
         if (!Visible) return;
-        capturing = false;
+       
         Hide();
         lastHide = Environment.TickCount;
     }
@@ -287,7 +287,7 @@ class PopupForm : Form
         IntPtr old = Dpix.Set(Dpix.PerMonitor);
         try
         {
-            page = "main"; scroll = 0; hot = -1; wasActive = false; capturing = false; error = ""; pickForDraft = false;
+            page = "main"; scroll = 0; hot = -1; wasActive = false; error = ""; pickForDraft = false;
             IntPtr h = Handle;   // create the window and the text boxes while per-monitor aware
             IntPtr b1 = nameBox.Handle, b2 = appBox.Handle;
             if (!cueSet) { SendMessage(b2, 0x1501, IntPtr.Zero, "e.g. game.exe"); cueSet = true; }   // EM_SETCUEBANNER
@@ -347,7 +347,7 @@ class PopupForm : Form
         return it;
     }
 
-    void Go(string p) { page = p; scroll = 0; capturing = false; error = ""; Rebuild(p == "res"); }
+    void Go(string p) { page = p; scroll = 0; error = ""; Rebuild(p == "res"); }
 
     void BuildMainPage()
     {
@@ -454,7 +454,6 @@ class PopupForm : Form
                 string a = p.Scale > 0 ? p.Scale + "%" : p.Scale < 0 ? "auto" : "";
                 string b = p.Hz > 0 ? p.Hz + " Hz" : "";
                 c.L2 = a.Length > 0 && b.Length > 0 ? a + " · " + b : a + b;
-                c.L3 = p.Hotkey;
                 c.On = p.Matches(s);
                 c.Click = delegate { app.ApplyPreset(p); };
                 c.Alt = delegate { EnterEdit(p, idx); };
@@ -518,15 +517,6 @@ class PopupForm : Form
         }
         items.Add(sc2);
 
-        Item hk = new Item(Kind.Nav); hk.Text = "Shortcut";
-        hk.Sub = capturing ? "Press keys…" : (draft.Hotkey.Length > 0 ? draft.Hotkey : "None");
-        hk.Click = delegate { capturing = true; error = ""; ActiveControl = null; Focus(); Rebuild(false); };
-        items.Add(hk);
-        if (capturing)
-        {
-            Item hint = Cap("Press Ctrl or Alt plus a key.  Backspace clears, Esc cancels."); hint.Plain = true; items.Add(hint);
-        }
-
         items.Add(Cap("AUTO-APPLY (OPTIONAL)"));
         Item af = new Item(Kind.Field); af.Box = appBox; items.Add(af);
         Item pw = new Item(Kind.Chips); pw.Text = "Power";
@@ -564,33 +554,8 @@ class PopupForm : Form
     {
         draft.Label = nameBox.Text.Trim(); draft.OnApp = appBox.Text.Trim();
         if (draft.Label.Length == 0) draft.Label = draft.W + "x" + draft.H;
-        if (draft.Hotkey.Length > 0)
-        {
-            List<Preset> all = app.Presets;
-            for (int i = 0; i < all.Count; i++)
-                if (i != draftIndex && string.Equals(all[i].Hotkey, draft.Hotkey, StringComparison.OrdinalIgnoreCase))
-                { error = "That shortcut is already used by “" + all[i].Label + "”."; return; }
-        }
         app.SavePresetAt(draftIndex, draft);
         page = "main"; scroll = 0; error = "";
-    }
-
-    // Shortcut capture: the next Ctrl/Alt combination pressed becomes the preset's hotkey.
-    bool CaptureKey(Keys keyData)
-    {
-        Keys k = keyData & Keys.KeyCode;
-        if (k == Keys.Escape) { capturing = false; Rebuild(false); return true; }
-        if (k == Keys.ControlKey || k == Keys.ShiftKey || k == Keys.Menu || k == Keys.LWin || k == Keys.RWin) return true;   // wait for the real key
-        bool ctrl = (keyData & Keys.Control) != 0, alt = (keyData & Keys.Alt) != 0, shift = (keyData & Keys.Shift) != 0;
-        if ((k == Keys.Back || k == Keys.Delete) && !ctrl && !alt && !shift) { draft.Hotkey = ""; capturing = false; error = ""; Rebuild(false); return true; }
-        if (!ctrl && !alt) { error = "Include Ctrl or Alt so it doesn't clash with typing."; capturing = false; Rebuild(false); return true; }
-        string name = (k >= Keys.D0 && k <= Keys.D9) ? ((int)k - (int)Keys.D0).ToString() : k.ToString();
-        string spec = (ctrl ? "Ctrl+" : "") + (alt ? "Alt+" : "") + (shift ? "Shift+" : "") + name;
-        uint m, v;
-        if (!HotkeyWindow.Parse(spec, out m, out v)) { error = "That key can't be used as a shortcut."; capturing = false; Rebuild(false); return true; }
-        draft.Hotkey = spec; capturing = false; error = "";
-        Rebuild(false);
-        return true;
     }
 
     void BuildAboutPage()
@@ -716,13 +681,11 @@ class PopupForm : Form
 
     void AddHit(Item i, Chip c, bool alt) { Hit h = new Hit(); h.I = i; h.C = c; h.Alt = alt; hits.Add(h); }
 
-    // Three equal tiles in one row; taller when any preset shows a shortcut line.
+    // Three equal tiles in one row.
     int LayTiles(Item it, int width, int x0, int y0)
     {
         int gap = S(6), tw = (width - 2 * gap) / Slots;
-        bool anyKey = false;
-        foreach (Chip c in it.Chips) if (c.L3.Length > 0) anyKey = true;
-        int th2 = anyKey ? S(90) : S(72);
+        int th2 = S(72);
         for (int i = 0; i < it.Chips.Count; i++)
         {
             Chip c = it.Chips[i];
@@ -857,7 +820,6 @@ class PopupForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys key)
     {
-        if (capturing) return CaptureKey(key);
         if (ActiveControl is TextBox)
         {
             if (key == Keys.Escape || key == Keys.Enter) { ActiveControl = null; return true; }
@@ -1073,8 +1035,6 @@ class PopupForm : Form
         Txt(g, c.Text, fBold, c.On ? th.Accent : th.Text, new Rectangle(r.X + pad, r.Y + S(8), tw, S(18)), TextFormatFlags.Left);
         Txt(g, c.L1, fSmall, th.Text, new Rectangle(r.X + pad, r.Y + S(29), r.Width - 2 * pad, S(16)), TextFormatFlags.Left);
         Txt(g, c.L2, fSmall, th.Sub, new Rectangle(r.X + pad, r.Y + S(45), r.Width - 2 * pad, S(16)), TextFormatFlags.Left);
-        if (c.L3.Length > 0)
-            Txt(g, c.L3, fSmall, th.Sub, new Rectangle(r.X + pad, r.Y + S(62), r.Width - 2 * pad, S(16)), TextFormatFlags.Left);
         DrawPencil(g, new Rectangle(c.AltR.X, c.AltR.Y + oy, c.AltR.Width, c.AltR.Height), hvAlt ? th.Accent : th.Sub, hvAlt);
     }
 

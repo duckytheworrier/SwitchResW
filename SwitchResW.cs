@@ -52,7 +52,6 @@ class Preset
     public int W, H;
     public int Scale;   // percent, 0 = leave unchanged, -1 = whatever Windows recommends
     public int Hz;      // 0 = keep current
-    public string Hotkey = "";   // e.g. "Ctrl+Alt+1"
     public int Display;          // monitor number (\\.\DISPLAYn), 0 = the monitor selected in the menu
     public int Orientation = -1; // 0..3 (see Display.Orientation), -1 = leave unchanged
     public string OnApp = "";    // apply while this process runs (e.g. "game.exe"), restore afterwards
@@ -74,7 +73,7 @@ class Preset
         return (Label.Length > 0 ? Label : W + "x" + H) + "   \u00B7   " + Detail();
     }
 
-    // "3200 x 2000 \u00B7 150% \u00B7 165 Hz \u00B7 hotkey ..." without the label.
+    // "3200 x 2000 \u00B7 150% \u00B7 165 Hz \u00B7 on_app ..." without the label.
     public string Detail()
     {
         StringBuilder sb = new StringBuilder();
@@ -86,7 +85,6 @@ class Preset
         if (Display > 0) sb.Append("  \u00B7  display ").Append(Display);
         if (OnApp.Length > 0) sb.Append("  \u00B7  with ").Append(OnApp);
         if (OnPower.Length > 0) sb.Append("  \u00B7  on ").Append(OnPower == "ac" ? "AC power" : "battery");
-        if (Hotkey.Length > 0) sb.Append("  \u00B7  ").Append(Hotkey);
         return sb.ToString();
     }
 }
@@ -103,7 +101,7 @@ static class Config
 "; SwitchResW presets. One block per preset. [name] is optional (it becomes the menu label).\r\n" +
 "; scale = DPI scale in % (100,125,150,175,200,...) or 'recommended'. frequency = refresh rate. Both optional.\r\n" +
 "; Use only modes your panel lists (Settings > Display > Advanced display).\r\n" +
-"; Other optional keys: hotkey=Ctrl+Alt+1, display=2 (monitor number), orientation=portrait,\r\n" +
+"; Other optional keys: display=2 (monitor number), orientation=portrait,\r\n" +
 ";   on_app=game.exe (apply while it runs, restore after), on_power=battery (or ac).\r\n\r\n";
 
     const string Default = Header +
@@ -145,7 +143,6 @@ static class Config
             if (p.Scale > 0) sb.Append("scale=").Append(p.Scale).Append("%\r\n");
             else if (p.Scale < 0) sb.Append("scale=recommended\r\n");
             if (p.Hz > 0) sb.Append("frequency=").Append(p.Hz).Append("hz\r\n");
-            if (p.Hotkey.Length > 0) sb.Append("hotkey=").Append(p.Hotkey).Append("\r\n");
             if (p.Display > 0) sb.Append("display=").Append(p.Display).Append("\r\n");
             if (p.Orientation >= 0 && p.Orientation < 4) sb.Append("orientation=").Append(OrientNames[p.Orientation]).Append("\r\n");
             if (p.OnApp.Length > 0) sb.Append("on_app=").Append(p.OnApp).Append("\r\n");
@@ -182,7 +179,6 @@ static class Config
             else if (key == "height") cur.H = Num(val);
             else if (key == "scale") cur.Scale = val.ToLowerInvariant().StartsWith("rec") ? -1 : Num(val);
             else if (key == "frequency" || key == "hz") cur.Hz = Num(val);
-            else if (key == "hotkey") cur.Hotkey = val;
             else if (key == "display" || key == "monitor") cur.Display = Num(val);
             else if (key == "orientation" || key == "rotation") cur.Orientation = ParseOrientation(val);
             else if (key == "on_app" || key == "app") cur.OnApp = val;
@@ -191,70 +187,6 @@ static class Config
         list.RemoveAll(delegate(Preset p) { return p.W <= 0 || p.H <= 0; });
         return list;
     }
-}
-
-// ---------------------------------------------------------------- global hotkeys
-// Message-only window that owns the RegisterHotKey registrations.
-class HotkeyWindow : NativeWindow, IDisposable
-{
-    [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
-    [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h, int id);
-    const int WM_HOTKEY = 0x312;
-    const uint MOD_ALT = 1, MOD_CONTROL = 2, MOD_SHIFT = 4, MOD_WIN = 8, MOD_NOREPEAT = 0x4000;
-
-    List<int> ids = new List<int>();
-    public event Action<int> Pressed;
-
-    public HotkeyWindow() { CreateHandle(new CreateParams()); }
-
-    protected override void WndProc(ref Message m)
-    {
-        if (m.Msg == WM_HOTKEY && Pressed != null) Pressed(m.WParam.ToInt32());
-        base.WndProc(ref m);
-    }
-
-    // "Ctrl+Alt+1", "Win+Shift+F5", ... Returns false if the text is not a usable combination.
-    public static bool Parse(string spec, out uint mods, out uint vk)
-    {
-        mods = 0; vk = 0;
-        bool haveKey = false;
-        foreach (string part in spec.Split('+'))
-        {
-            string p = part.Trim().ToLowerInvariant();
-            if (p.Length == 0) continue;
-            if (p == "ctrl" || p == "control") mods |= MOD_CONTROL;
-            else if (p == "alt") mods |= MOD_ALT;
-            else if (p == "shift") mods |= MOD_SHIFT;
-            else if (p == "win" || p == "windows") mods |= MOD_WIN;
-            else
-            {
-                if (haveKey) return false;
-                Keys k;
-                string name = (p.Length == 1 && char.IsDigit(p[0])) ? "D" + p : p;
-                if (p.Length > 1 && char.IsDigit(p[0])) return false;   // Enum.TryParse would accept raw key codes
-                if (!Enum.TryParse<Keys>(name, true, out k) || k == Keys.None) return false;
-                vk = (uint)k; haveKey = true;
-            }
-        }
-        return haveKey && mods != 0;   // a bare key would hijack normal typing
-    }
-
-    public bool Register(int id, string spec)
-    {
-        uint mods, vk;
-        if (!Parse(spec, out mods, out vk)) return false;
-        if (!RegisterHotKey(Handle, id, mods | MOD_NOREPEAT, vk)) return false;
-        ids.Add(id);
-        return true;
-    }
-
-    public void Clear()
-    {
-        foreach (int id in ids) UnregisterHotKey(Handle, id);
-        ids.Clear();
-    }
-
-    public void Dispose() { Clear(); DestroyHandle(); }
 }
 
 // ---------------------------------------------------------------- resolution + refresh rate
@@ -618,7 +550,6 @@ class TrayApp : ApplicationContext
     PopupForm popup;
     MethodInvoker refresh;
     EventHandler onDisplayChanged;
-    HotkeyWindow hotkeys = new HotkeyWindow();
     System.Windows.Forms.Timer watch = new System.Windows.Forms.Timer();
     List<Preset> presets = new List<Preset>();
     DateTime iniStamp = DateTime.MinValue;
@@ -626,10 +557,6 @@ class TrayApp : ApplicationContext
 
     public TrayApp(bool showFlyout)
     {
-        hotkeys.Pressed += delegate(int id)
-        {
-            if (id >= 1 && id <= presets.Count) ApplyPreset(presets[id - 1]);
-        };
         watch.Interval = 2000;
         watch.Tick += delegate { ReloadIfChanged(); CheckRules(); CheckPower(); };
         watch.Start();
@@ -661,7 +588,7 @@ class TrayApp : ApplicationContext
         {
             SystemEvents.DisplaySettingsChanged -= onDisplayChanged;   // static event: don't leak the app
             ni.Visible = false;
-            watch.Dispose(); hotkeys.Dispose();
+            watch.Dispose();
             if (ni.Icon != null) ni.Icon.Dispose();
             if (popup != null) popup.Dispose();
             ni.Dispose(); ui.Dispose();
@@ -682,7 +609,7 @@ class TrayApp : ApplicationContext
         RefreshIcon();
     }
 
-    // index < 0 adds a new preset at the end. Rewrites the ini and re-registers the hotkeys.
+    // index < 0 adds a new preset at the end. Rewrites the ini.
     public void SavePresetAt(int index, Preset p)
     {
         List<Preset> list = new List<Preset>(presets);
@@ -711,7 +638,7 @@ class TrayApp : ApplicationContext
         catch (Exception ex) { Warn(ex.Message); }
     }
 
-    // Re-reads the ini when it changes on disk and re-registers the preset hotkeys.
+    // Re-reads the ini when it changes on disk.
     void ReloadIfChanged()
     {
         DateTime stamp = DateTime.MinValue;
@@ -719,14 +646,6 @@ class TrayApp : ApplicationContext
         if (stamp == iniStamp && presets.Count > 0) return;
         iniStamp = stamp;
         presets = Config.Load();
-        hotkeys.Clear();
-        List<string> bad = new List<string>();
-        for (int i = 0; i < presets.Count; i++)
-        {
-            string hk = presets[i].Hotkey;
-            if (hk.Length > 0 && !hotkeys.Register(i + 1, hk)) bad.Add(hk);
-        }
-        if (bad.Count > 0) Warn("Hotkey not available (invalid or already in use): " + string.Join(", ", bad.ToArray()));
     }
 
     // ---- operations shared by every UI
