@@ -85,6 +85,22 @@ static class Config
         int n; return int.TryParse(d.ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out n) ? n : 0;
     }
 
+    // Appends a preset block to the ini (existing text and comments stay untouched).
+    public static void AddPreset(string name, int w, int h, int scale, int hz)
+    {
+        name = name.Replace("[", "").Replace("]", "").Replace("\r", " ").Replace("\n", " ").Trim();
+        if (name.Length == 0) name = w + "x" + h;
+        StringBuilder sb = new StringBuilder();
+        string text = File.Exists(Path) ? File.ReadAllText(Path) : "";
+        if (text.Length > 0 && !text.EndsWith("\n")) sb.Append("\r\n");
+        if (text.Length > 0) sb.Append("\r\n");
+        sb.Append("[").Append(name).Append("]\r\n");
+        sb.Append("width=").Append(w).Append("\r\n").Append("height=").Append(h).Append("\r\n");
+        if (scale > 0) sb.Append("scale=").Append(scale).Append("%\r\n");
+        if (hz > 0) sb.Append("frequency=").Append(hz).Append("hz\r\n");
+        File.AppendAllText(Path, sb.ToString(), new UTF8Encoding(false));
+    }
+
     public static List<Preset> Load()
     {
         try { if (!File.Exists(Path)) File.WriteAllText(Path, Default, new UTF8Encoding(false)); } catch { }
@@ -560,6 +576,7 @@ class TrayApp : ApplicationContext
         auto.Checked = AutostartOn();
         auto.Click += delegate { SetAutostart(!AutostartOn()); };
         menu.Items.Add(auto);
+        menu.Items.Add("Save current as preset...", null, delegate { SaveCurrentAsPreset(); });
         menu.Items.Add("Edit presets...", null, delegate
         {
             try { Config.Load(); Process.Start("notepad.exe", "\"" + Config.Path + "\""); }   // Load() creates the file if missing
@@ -567,6 +584,17 @@ class TrayApp : ApplicationContext
         });
         menu.Items.Add("About", null, delegate { AboutBox.Show(); });
         menu.Items.Add("Exit", null, delegate { ExitThread(); });
+    }
+
+    void SaveCurrentAsPreset()
+    {
+        int w, h, hz, cur, rec, mn, mx;
+        Display.Current(out w, out h, out hz);
+        int scale = Dpi.Get(out cur, out rec, out mn, out mx) ? cur : 0;
+        string name = Prompt.Ask("Save current as preset", "Preset name:", w + "x" + h);
+        if (name == null) return;
+        try { Config.AddPreset(name, w, h, scale, hz); Warn("Saved preset \"" + name.Trim() + "\"."); }
+        catch (Exception ex) { Warn(ex.Message); }
     }
 
     static bool AutostartOn()
@@ -586,6 +614,32 @@ class TrayApp : ApplicationContext
             }
         }
         catch { }
+    }
+}
+
+// ---------------------------------------------------------------- small text prompt
+static class Prompt
+{
+    // Returns the entered text, or null if cancelled.
+    public static string Ask(string title, string label, string def)
+    {
+        using (Form f = new Form())
+        {
+            f.Text = title;
+            f.FormBorderStyle = FormBorderStyle.FixedDialog;
+            f.MaximizeBox = false; f.MinimizeBox = false; f.ShowInTaskbar = false; f.TopMost = true;
+            f.StartPosition = FormStartPosition.CenterScreen;
+            f.AutoScaleMode = AutoScaleMode.Dpi;
+            f.ClientSize = new Size(300, 100);
+            Label l = new Label(); l.Text = label; l.AutoSize = true; l.Location = new Point(12, 12);
+            TextBox t = new TextBox(); t.Text = def; t.Location = new Point(12, 34); t.Width = 276;
+            Button ok = new Button(); ok.Text = "Save"; ok.DialogResult = DialogResult.OK; ok.Location = new Point(132, 66);
+            Button no = new Button(); no.Text = "Cancel"; no.DialogResult = DialogResult.Cancel; no.Location = new Point(213, 66);
+            f.AcceptButton = ok; f.CancelButton = no;
+            f.Controls.Add(l); f.Controls.Add(t); f.Controls.Add(ok); f.Controls.Add(no);
+            f.Shown += delegate { f.Activate(); t.SelectAll(); t.Focus(); };
+            return f.ShowDialog() == DialogResult.OK ? t.Text : null;
+        }
     }
 }
 
