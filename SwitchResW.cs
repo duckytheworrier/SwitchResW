@@ -20,8 +20,8 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("SwitchResW (open source, MIT)")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Duc Dao. MIT License.")]
 [assembly: AssemblyDescription("Switch display resolution, refresh rate and DPI scale from the tray")]
-[assembly: AssemblyVersion("1.3.0.0")]
-[assembly: AssemblyFileVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyFileVersion("1.4.0.0")]
 
 static class Program
 {
@@ -174,6 +174,23 @@ static class Display
             if (!l.Contains((int)m.dmDisplayFrequency)) l.Add((int)m.dmDisplayFrequency);
         }
         l.Sort();
+        return l;
+    }
+
+    // Every resolution the driver offers (32-bit, current orientation), largest first.
+    public static List<int[]> Resolutions()
+    {
+        DEVMODE cur = NewDm(); EnumDisplaySettings(null, -1, ref cur);
+        List<int[]> l = new List<int[]>();
+        DEVMODE m = NewDm();
+        for (int i = 0; EnumDisplaySettings(null, i, ref m); i++)
+        {
+            if (m.dmBitsPerPel != 32 || m.dmDisplayOrientation != cur.dmDisplayOrientation) continue;
+            bool seen = false;
+            foreach (int[] r in l) if (r[0] == (int)m.dmPelsWidth && r[1] == (int)m.dmPelsHeight) { seen = true; break; }
+            if (!seen) l.Add(new int[] { (int)m.dmPelsWidth, (int)m.dmPelsHeight });
+        }
+        l.Sort(delegate(int[] a, int[] b) { return a[0] != b[0] ? b[0].CompareTo(a[0]) : b[1].CompareTo(a[1]); });
         return l;
     }
 
@@ -487,7 +504,24 @@ class TrayApp : ApplicationContext
         }
 
         menu.Items.Add(new ToolStripSeparator());
-        ToolStripMenuItem sc = new ToolStripMenuItem("Scale" + (haveScale ? "  (" + cur + "%)" : ""));
+        ToolStripMenuItem rs = new ToolStripMenuItem("Resolution  (" + w + " x " + h + ")");
+        foreach (int[] res in Display.Resolutions())
+        {
+            int rw = res[0], rh = res[1];
+            ToolStripMenuItem ri = new ToolStripMenuItem(rw + " x " + rh);
+            ri.Checked = rw == w && rh == h;
+            ri.Click += delegate
+            {
+                string err = Display.SetMode(rw, rh, 0);   // 0 = keep the current Hz when offered
+                if (err != null) Warn(err);
+                RefreshIcon();
+            };
+            rs.DropDownItems.Add(ri);
+        }
+        if (rs.DropDownItems.Count == 0) rs.Enabled = false;
+        menu.Items.Add(rs);
+
+        ToolStripMenuItem sc =new ToolStripMenuItem("Scale" + (haveScale ? "  (" + cur + "%)" : ""));
         foreach (int v in (haveScale ? Dpi.Steps(mn, mx) : new List<int>()))
         {
             int vv = v;
