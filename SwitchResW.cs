@@ -51,6 +51,7 @@ class Preset
     public int W, H;
     public int Scale;   // percent, 0 = leave unchanged
     public int Hz;      // 0 = keep current
+    public string Hotkey = "";   // e.g. "Ctrl+Alt+1"
 
     public string Text()
     {
@@ -59,6 +60,7 @@ class Preset
         sb.Append("   \u00B7   ").Append(W).Append(" x ").Append(H);
         if (Scale > 0) sb.Append("  \u00B7  ").Append(Scale).Append("%");
         if (Hz > 0) sb.Append("  \u00B7  ").Append(Hz).Append(" Hz");
+        if (Hotkey.Length > 0) sb.Append("  \u00B7  ").Append(Hotkey);
         return sb.ToString();
     }
 }
@@ -128,10 +130,74 @@ static class Config
             else if (key == "height") cur.H = Num(val);
             else if (key == "scale") cur.Scale = Num(val);
             else if (key == "frequency" || key == "hz") cur.Hz = Num(val);
+            else if (key == "hotkey") cur.Hotkey = val;
         }
         list.RemoveAll(delegate(Preset p) { return p.W <= 0 || p.H <= 0; });
         return list;
     }
+}
+
+// ---------------------------------------------------------------- global hotkeys
+// Message-only window that owns the RegisterHotKey registrations.
+class HotkeyWindow : NativeWindow, IDisposable
+{
+    [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
+    [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h, int id);
+    const int WM_HOTKEY = 0x312;
+    const uint MOD_ALT = 1, MOD_CONTROL = 2, MOD_SHIFT = 4, MOD_WIN = 8, MOD_NOREPEAT = 0x4000;
+
+    List<int> ids = new List<int>();
+    public event Action<int> Pressed;
+
+    public HotkeyWindow() { CreateHandle(new CreateParams()); }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WM_HOTKEY && Pressed != null) Pressed(m.WParam.ToInt32());
+        base.WndProc(ref m);
+    }
+
+    // "Ctrl+Alt+1", "Win+Shift+F5", ... Returns false if the text is not a usable combination.
+    public static bool Parse(string spec, out uint mods, out uint vk)
+    {
+        mods = 0; vk = 0;
+        bool haveKey = false;
+        foreach (string part in spec.Split('+'))
+        {
+            string p = part.Trim().ToLowerInvariant();
+            if (p.Length == 0) continue;
+            if (p == "ctrl" || p == "control") mods |= MOD_CONTROL;
+            else if (p == "alt") mods |= MOD_ALT;
+            else if (p == "shift") mods |= MOD_SHIFT;
+            else if (p == "win" || p == "windows") mods |= MOD_WIN;
+            else
+            {
+                if (haveKey) return false;
+                Keys k;
+                string name = (p.Length == 1 && char.IsDigit(p[0])) ? "D" + p : p;
+                if (!Enum.TryParse<Keys>(name, true, out k) || k == Keys.None) return false;
+                vk = (uint)k; haveKey = true;
+            }
+        }
+        return haveKey && mods != 0;   // a bare key would hijack normal typing
+    }
+
+    public bool Register(int id, string spec)
+    {
+        uint mods, vk;
+        if (!Parse(spec, out mods, out vk)) return false;
+        if (!RegisterHotKey(Handle, id, mods | MOD_NOREPEAT, vk)) return false;
+        ids.Add(id);
+        return true;
+    }
+
+    public void Clear()
+    {
+        foreach (int id in ids) UnregisterHotKey(Handle, id);
+        ids.Clear();
+    }
+
+    public void Dispose() { Clear(); DestroyHandle(); }
 }
 
 // ---------------------------------------------------------------- resolution + refresh rate
@@ -420,9 +486,23 @@ class TrayApp : ApplicationContext
     MethodInfo showMenu = typeof(NotifyIcon).GetMethod("ShowContextMenu", BindingFlags.Instance | BindingFlags.NonPublic);
     MethodInvoker refresh;
     EventHandler onDisplayChanged;
+    HotkeyWindow hotkeys = new HotkeyWindow();
+    System.Windows.Forms.Timer watch = new System.Windows.Forms.Timer();
+    List<Preset> presets = new List<Preset>();
+    DateTime iniStamp = DateTime.MinValue;
 
     public TrayApp()
     {
+        hotkeys.Pressed += delegate(int id)
+        {
+            if (id < 1 || id > presets.Count) return;
+            string err = Switcher.Apply(presets[id - 1]);
+            if (err != null) Warn(err);
+            RefreshIcon();
+        };
+        watch.Interval = 2000;
+        watch.Tick += delegate { ReloadIfChanged(); };
+        watch.Start();
         IntPtr unused = ui.Handle;   // create a handle so we can marshal events onto the UI thread
         refresh = RefreshIcon;
         ni.ContextMenuStrip = menu;
@@ -436,6 +516,7 @@ class TrayApp : ApplicationContext
         onDisplayChanged = delegate { if (ui.IsHandleCreated) ui.BeginInvoke(refresh); };
         SystemEvents.DisplaySettingsChanged += onDisplayChanged;
         RefreshIcon();
+        ReloadIfChanged();
     }
 
     protected override void Dispose(bool disposing)
@@ -444,6 +525,7 @@ class TrayApp : ApplicationContext
         {
             SystemEvents.DisplaySettingsChanged -= onDisplayChanged;   // static event: don't leak the app
             ni.Visible = false;
+            watch.Dispose(); hotkeys.Dispose();
             if (ni.Icon != null) ni.Icon.Dispose();
             ni.Dispose(); menu.Dispose(); ui.Dispose();
         }
@@ -451,6 +533,24 @@ class TrayApp : ApplicationContext
     }
 
     void Warn(string msg) { ni.ShowBalloonTip(4000, "SwitchResW", msg, ToolTipIcon.Warning); }
+
+    // Re-reads the ini when it changes on disk and re-registers the preset hotkeys.
+    void ReloadIfChanged()
+    {
+        DateTime stamp = DateTime.MinValue;
+        try { if (File.Exists(Config.Path)) stamp = File.GetLastWriteTimeUtc(Config.Path); } catch { }
+        if (stamp == iniStamp && presets.Count > 0) return;
+        iniStamp = stamp;
+        presets = Config.Load();
+        hotkeys.Clear();
+        List<string> bad = new List<string>();
+        for (int i = 0; i < presets.Count; i++)
+        {
+            string hk = presets[i].Hotkey;
+            if (hk.Length > 0 && !hotkeys.Register(i + 1, hk)) bad.Add(hk);
+        }
+        if (bad.Count > 0) Warn("Hotkey not available (invalid or already in use): " + string.Join(", ", bad.ToArray()));
+    }
 
     void RefreshIcon()
     {
@@ -500,7 +600,7 @@ class TrayApp : ApplicationContext
     void BuildMenu()
     {
         menu.Items.Clear();
-        List<Preset> presets = Config.Load();
+        ReloadIfChanged();
         int w, h, hz, cur, rec, mn, mx;
         Display.Current(out w, out h, out hz);
         bool haveScale = Dpi.Get(out cur, out rec, out mn, out mx);   // one query serves the whole menu
