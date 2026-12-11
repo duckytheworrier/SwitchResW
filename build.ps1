@@ -13,7 +13,7 @@ if ([int]$g[3].Value -gt 0) { $ver += ".$($g[3].Value)" }
     /out:"$here\SwitchResW.exe" `
     /win32icon:"$here\SwitchResW.ico" /win32manifest:"$here\SwitchResW.manifest" `
     /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
-    "$here\SwitchResW.cs"
+    "$here\SwitchResW.cs" "$here\Popup.cs"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Copy-Item "$here\SwitchResW.exe" "$here\SwitchResW-$ver.exe" -Force
 Write-Host "Built SwitchResW $ver"

@@ -20,8 +20,8 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("SwitchResW (open source, MIT)")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Duc Dao. MIT License.")]
 [assembly: AssemblyDescription("Switch display resolution, refresh rate and DPI scale from the tray")]
-[assembly: AssemblyVersion("1.4.0.0")]
-[assembly: AssemblyFileVersion("1.4.0.0")]
+[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.0")]
 
 static class Program
 {
@@ -98,8 +98,10 @@ static class Config
 
     const string Default =
 "; SwitchResW presets. One block per preset. [name] is optional (it becomes the menu label).\r\n" +
-"; scale = DPI scale in % (100,125,150,175,200,...). frequency = refresh rate. Both optional.\r\n" +
-"; Use only modes your panel lists (Settings > Display > Advanced display).\r\n\r\n" +
+"; scale = DPI scale in % (100,125,150,175,200,...) or 'recommended'. frequency = refresh rate. Both optional.\r\n" +
+"; Use only modes your panel lists (Settings > Display > Advanced display).\r\n" +
+"; Other optional keys: hotkey=Ctrl+Alt+1, display=2 (monitor number), orientation=portrait,\r\n" +
+";   on_app=game.exe (apply while it runs, restore after), on_power=battery (or ac).\r\n\r\n" +
 "[3.2K]\r\nwidth=3200\r\nheight=2000\r\nscale=150%\r\nfrequency=165hz\r\n\r\n" +
 "[2K]\r\nwidth=2560\r\nheight=1600\r\nscale=125%\r\nfrequency=165hz\r\n\r\n" +
 "[1200p]\r\nwidth=1920\r\nheight=1200\r\nscale=100%\r\nfrequency=165hz\r\n";

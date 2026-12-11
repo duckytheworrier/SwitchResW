@@ -4,19 +4,19 @@ A tiny Windows system tray app to **switch screen resolution, refresh rate and D
 
 Most resolution switchers change only the resolution and refresh rate. In SwitchResW one preset sets **resolution, refresh rate and scale together**, so going from 3200x2000 at 150% to 1920x1200 at 100% is a single click.
 
-![SwitchResW tray menu showing resolution presets and a Scale submenu](docs/menu.png)
+![SwitchResW flyout with presets, resolution, refresh rate, scale and rotation controls](docs/menu.png)
 
 ## Why
 
 - You want to **change resolution without opening Settings**, for example drop to a lower resolution for a screen share, a game or a recording, then go back.
 - You want to **switch scaling from 150% to 100%** (or any other step) at the same time as the resolution, so text stays readable.
-- You want a small, free, open-source tool in the tray: a 32 KB exe, about 27 MB of RAM, no installer and no dependencies.
+- You want a small, free, open-source tool in the tray: a tiny exe, no installer and no dependencies.
 
-Works on Windows 10 and 11 and changes the primary display.
+Works on Windows 10 and 11, on the primary display or any other monitor.
 
 ## Download
 
-**[Download the latest release](https://github.com/duckytheworrier/SwitchResW/releases/latest)**: get `SwitchResW-vX.Y.exe` (about 32 KB) from the Assets list.
+**[Download the latest release](https://github.com/duckytheworrier/SwitchResW/releases/latest)**: get `SwitchResW-vX.Y.exe` (about 70 KB) from the Assets list.
 
 All versions and checksums are on the [Releases page](https://github.com/duckytheworrier/SwitchResW/releases).
 
@@ -31,15 +31,19 @@ Nothing to install: it uses the .NET Framework that ships with Windows.
 
 ## Features
 
-- **Resolution, refresh rate and scale presets:** click one to apply all three. The active preset is ticked.
-- **Scale submenu:** change only the DPI scale (100%, 125%, 150%, 175%, 200% and more). It lists the steps Windows allows at the current resolution and marks the recommended one.
-- **Resolution submenu:** pick any resolution your display driver offers, without a preset. The refresh rate is kept when the new resolution supports it.
-- **Refresh rate submenu:** change only the refresh rate. It lists the rates your display offers at the current resolution.
-- **About:** shows the version, author and a link to this repo.
+- **Flyout instead of a menu:** click the tray icon (left or right) to open a flyout that follows the Windows light or dark theme. Mouse, wheel and keyboard (arrows, Enter, Esc) all work.
+- **Presets:** click one to apply resolution, refresh rate and scale together. The active preset is ticked.
+- **Resolution page:** pick any resolution your display driver offers, with its aspect ratio. The refresh rate is kept when the new resolution supports it.
+- **Refresh rate, Scale and Rotate chips:** change one setting at a time. Scale lists the steps Windows allows at the current resolution and shows the recommended one.
+- **Keep changes? prompt:** after a manual resolution, refresh rate or rotation change, a 15-second countdown reverts the change unless you click **Keep changes**, so a mode your screen can't show never strands you.
+- **Multiple monitors:** with more than one display, a **Display** row picks which one the flyout controls. Presets can name a monitor with `display=2`.
+- **Hotkeys:** give a preset a `hotkey=Ctrl+Alt+1` and it applies from anywhere.
+- **Auto-apply rules:** apply a preset while an app runs (`on_app=game.exe`) and go back when it exits, or switch when the power source changes (`on_power=battery`). A toggle in the flyout turns rules off.
+- **Save current as preset:** one button writes the current mode, scale and refresh rate to the ini.
 - **Tray icon:** shows the current scale as a number; hover to see resolution, refresh rate and scale.
-- **Your own presets:** edit a plain text file, no rebuild needed.
-- **Start with Windows** toggle and an **Edit presets...** shortcut in the menu.
-- **Command line:** `--apply`, `--scale`, `--res`, `--info`, `--modes` for scripts and hotkey tools.
+- **Your own presets:** edit a plain text file, no rebuild needed. Changes are picked up within a couple of seconds.
+- **Start with Windows** toggle, **Edit presets...** and **About** in the flyout.
+- **Command line:** `--apply`, `--scale`, `--res`, `--rotate`, `--info`, `--modes`, `--displays`, `--list-presets` for scripts and hotkey tools.
 
 ## Presets
 
@@ -65,15 +69,45 @@ scale=100%
 frequency=165hz
 ```
 
-`[name]` (the menu label), `scale` and `frequency` are optional. Only use modes your display lists in Settings > Display > Advanced display. Run `SwitchResW.exe --modes` to print them.
+`[name]` (the label), `scale` and `frequency` are optional. Only use modes your display lists in Settings > Display > Advanced display. Run `SwitchResW.exe --modes` to print them.
+
+More optional keys, per preset:
+
+| Key | Example | Meaning |
+|---|---|---|
+| `scale` | `recommended` | Use whatever scale Windows recommends at that resolution (instead of a fixed %). |
+| `hotkey` | `Ctrl+Alt+1` | Global shortcut. Needs at least one of Ctrl, Alt, Shift, Win plus a key (`A`-`Z`, `0`-`9`, `F1`-`F24`, ...). If the combination is taken, you get a notification. |
+| `display` | `2` | Apply to monitor 2 (`\\.\DISPLAY2`) instead of the one selected in the flyout. `--displays` lists the numbers. |
+| `orientation` | `portrait` | `landscape`, `portrait`, `landscape-flipped`, `portrait-flipped` (or 0, 90, 180, 270). `width` and `height` are the resulting screen size. |
+| `on_app` | `game.exe` | Apply while that process is running, then restore the previous mode when it exits. |
+| `on_power` | `battery` | Apply when the power source changes to `battery` or `ac`. An `on_app` rule in force wins. |
+
+```ini
+[Gaming]
+width=2560
+height=1600
+scale=125%
+frequency=165hz
+hotkey=Ctrl+Alt+2
+on_app=eldenring.exe
+
+[Saver]
+width=1920
+height=1200
+scale=100%
+frequency=60hz
+on_power=battery
+```
 
 ## Command line
 
 ```
-SwitchResW.exe --info | --modes | --apply N | --scale PCT | --res W H [HZ] | --version
+SwitchResW.exe [--display N] --info | --modes | --displays | --list-presets | --apply N
+               | --scale PCT|rec | --res W H [HZ] | --rotate 0|90|180|270 | --version
+SwitchResW.exe --show      start the tray app and open the flyout
 ```
 
-For example `SwitchResW.exe --apply 2` applies the second preset and `SwitchResW.exe --scale 100` sets 100% scaling. Output goes to the parent console, so redirect it if you need to capture it.
+For example `SwitchResW.exe --apply 2` applies the second preset, `SwitchResW.exe --scale 100` sets 100% scaling and `SwitchResW.exe --display 2 --res 1920 1080 60` changes the second monitor. Output goes to the parent console, so redirect it if you need to capture it.
 
 ## Build from source
 
@@ -87,7 +121,8 @@ cd SwitchResW
 
 ## Notes
 
-- Primary display only.
+- Multi-monitor and rotation are implemented from the Windows API docs, but only tested on a single, unrotated display so far. Reports are welcome.
+- The flyout is per-monitor DPI aware and stays sharp even right after you change the scale. The Keep changes, About and preset-name dialogs use the system DPI.
 - Scale changes use an undocumented Windows request (`DisplayConfigSetDeviceInfo`), the same one Windows Settings uses. A future Windows update could break it.
 - Non-native resolutions look softer on LCD panels. If small text is the real problem, a higher scale at native resolution may be better.
 
