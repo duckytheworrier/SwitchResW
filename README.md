@@ -32,22 +32,22 @@ Nothing to install: it uses the .NET Framework that ships with Windows.
 ## Features
 
 - **Flyout instead of a menu:** click the tray icon (left or right) to open a flyout that follows the Windows light or dark theme. Mouse, wheel and keyboard (arrows, Enter, Esc) all work.
-- **Presets:** click one to apply resolution, refresh rate and scale together. The active preset is ticked.
+- **Three preset slots, side by side:** click a tile to apply resolution, refresh rate and scale together. The active one is outlined. Click the pencil (or right-click a tile) to edit it, or **Add preset** on an empty slot.
 - **Resolution page:** pick any resolution your display driver offers, with its aspect ratio. The refresh rate is kept when the new resolution supports it.
 - **Refresh rate, Scale and Rotate chips:** change one setting at a time. Scale lists the steps Windows allows at the current resolution and shows the recommended one.
-- **Keep changes? prompt:** after a manual resolution, refresh rate or rotation change, a 15-second countdown reverts the change unless you click **Keep changes**, so a mode your screen can't show never strands you.
+- **Keep changes? prompt:** after a manual resolution, refresh rate or rotation change, a themed 15-second countdown reverts the change unless you click **Keep changes**, so a mode your screen can't show never strands you.
 - **Multiple monitors:** with more than one display, a **Display** row picks which one the flyout controls. Presets can name a monitor with `display=2`.
-- **Hotkeys:** give a preset a `hotkey=Ctrl+Alt+1` and it applies from anywhere.
-- **Auto-apply rules:** apply a preset while an app runs (`on_app=game.exe`) and go back when it exits, or switch when the power source changes (`on_power=battery`). A toggle in the flyout turns rules off.
-- **Save current as preset:** one button writes the current mode, scale and refresh rate to the ini.
+- **Shortcuts:** in the preset editor, click **Shortcut** and press a Ctrl/Alt combination, for example Ctrl+Alt+1. It applies that preset from anywhere.
+- **Auto-apply rules:** in the editor, set an app name (applied while it runs, restored when it exits) or a power source (AC or battery). A toggle in the flyout turns rules off.
+- **Preset editor:** name, resolution, refresh rate, scale, shortcut and rules, all in the flyout. **Use current display** copies what you have right now.
 - **Tray icon:** shows the current scale as a number; hover to see resolution, refresh rate and scale.
-- **Your own presets:** edit a plain text file, no rebuild needed. Changes are picked up within a couple of seconds.
-- **Start with Windows** toggle, **Edit presets...** and **About** in the flyout.
+- **Your own presets:** the editor writes `SwitchResW.ini`; you can still edit that text file (hidden options like `display` and `orientation` live there). Changes are picked up within a couple of seconds.
+- **Start with Windows** toggle and an **About** page inside the flyout.
 - **Command line:** `--apply`, `--scale`, `--res`, `--rotate`, `--info`, `--modes`, `--displays`, `--list-presets` for scripts and hotkey tools.
 
 ## Presets
 
-Presets live in `SwitchResW.ini`, next to the exe. It is created on first run with the three examples below, and reloads every time you open the menu.
+Presets live in `SwitchResW.ini`, next to the exe. It is created on first run with the three examples below. The flyout shows the first three; saving from the editor rewrites the file (comments are replaced by the standard header). It reloads automatically when it changes.
 
 ```ini
 [3.2K]
@@ -122,7 +122,7 @@ cd SwitchResW
 ## Notes
 
 - Multi-monitor and rotation are implemented from the Windows API docs, but only tested on a single, unrotated display so far. Reports are welcome.
-- The flyout is per-monitor DPI aware and stays sharp even right after you change the scale. The Keep changes, About and preset-name dialogs use the system DPI.
+- The flyout is per-monitor DPI aware and stays sharp even right after you change the scale. The Keep changes dialog follows the same rule.
 - Scale changes use an undocumented Windows request (`DisplayConfigSetDeviceInfo`), the same one Windows Settings uses. A future Windows update could break it.
 - Non-native resolutions look softer on LCD panels. If small text is the real problem, a higher scale at native resolution may be better.
 

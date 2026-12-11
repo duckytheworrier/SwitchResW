@@ -58,6 +58,8 @@ class Preset
     public string OnApp = "";    // apply while this process runs (e.g. "game.exe"), restore afterwards
     public string OnPower = "";  // "ac" or "battery": apply when the power source changes to it
 
+    public Preset Clone() { return (Preset)MemberwiseClone(); }
+
     public bool Matches(State s)
     {
         if (W != s.W || H != s.H) return false;
@@ -96,12 +98,15 @@ static class Config
         get { return System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "SwitchResW.ini"); }
     }
 
-    const string Default =
+    // The flyout shows the first three presets and rewrites this file when you edit them there.
+    const string Header =
 "; SwitchResW presets. One block per preset. [name] is optional (it becomes the menu label).\r\n" +
 "; scale = DPI scale in % (100,125,150,175,200,...) or 'recommended'. frequency = refresh rate. Both optional.\r\n" +
 "; Use only modes your panel lists (Settings > Display > Advanced display).\r\n" +
 "; Other optional keys: hotkey=Ctrl+Alt+1, display=2 (monitor number), orientation=portrait,\r\n" +
-";   on_app=game.exe (apply while it runs, restore after), on_power=battery (or ac).\r\n\r\n" +
+";   on_app=game.exe (apply while it runs, restore after), on_power=battery (or ac).\r\n\r\n";
+
+    const string Default = Header +
 "[3.2K]\r\nwidth=3200\r\nheight=2000\r\nscale=150%\r\nfrequency=165hz\r\n\r\n" +
 "[2K]\r\nwidth=2560\r\nheight=1600\r\nscale=125%\r\nfrequency=165hz\r\n\r\n" +
 "[1200p]\r\nwidth=1920\r\nheight=1200\r\nscale=100%\r\nfrequency=165hz\r\n";
@@ -126,22 +131,28 @@ static class Config
 
     static readonly string[] OrientNames = { "landscape", "portrait", "landscape-flipped", "portrait-flipped" };
 
-    // Appends a preset block to the ini (existing text and comments stay untouched).
-    public static void AddPreset(string name, int w, int h, int scale, int hz, int display, int orient)
+    // Rewrites the whole ini from the given presets (the flyout's preset editor uses this).
+    public static void Save(List<Preset> list)
     {
-        name = name.Replace("[", "").Replace("]", "").Replace("\r", " ").Replace("\n", " ").Trim();
-        if (name.Length == 0) name = w + "x" + h;
         StringBuilder sb = new StringBuilder();
-        string text = File.Exists(Path) ? File.ReadAllText(Path) : "";
-        if (text.Length > 0 && !text.EndsWith("\n")) sb.Append("\r\n");
-        if (text.Length > 0) sb.Append("\r\n");
-        sb.Append("[").Append(name).Append("]\r\n");
-        sb.Append("width=").Append(w).Append("\r\n").Append("height=").Append(h).Append("\r\n");
-        if (scale > 0) sb.Append("scale=").Append(scale).Append("%\r\n");
-        if (hz > 0) sb.Append("frequency=").Append(hz).Append("hz\r\n");
-        if (display > 0) sb.Append("display=").Append(display).Append("\r\n");
-        if (orient > 0 && orient < 4) sb.Append("orientation=").Append(OrientNames[orient]).Append("\r\n");
-        File.AppendAllText(Path, sb.ToString(), new UTF8Encoding(false));
+        sb.Append(Header);
+        foreach (Preset p in list)
+        {
+            string name = p.Label.Replace("[", "").Replace("]", "").Replace("\r", " ").Replace("\n", " ").Trim();
+            if (name.Length == 0) name = p.W + "x" + p.H;
+            sb.Append("[").Append(name).Append("]\r\n");
+            sb.Append("width=").Append(p.W).Append("\r\nheight=").Append(p.H).Append("\r\n");
+            if (p.Scale > 0) sb.Append("scale=").Append(p.Scale).Append("%\r\n");
+            else if (p.Scale < 0) sb.Append("scale=recommended\r\n");
+            if (p.Hz > 0) sb.Append("frequency=").Append(p.Hz).Append("hz\r\n");
+            if (p.Hotkey.Length > 0) sb.Append("hotkey=").Append(p.Hotkey).Append("\r\n");
+            if (p.Display > 0) sb.Append("display=").Append(p.Display).Append("\r\n");
+            if (p.Orientation >= 0 && p.Orientation < 4) sb.Append("orientation=").Append(OrientNames[p.Orientation]).Append("\r\n");
+            if (p.OnApp.Length > 0) sb.Append("on_app=").Append(p.OnApp).Append("\r\n");
+            if (p.OnPower.Length > 0) sb.Append("on_power=").Append(p.OnPower).Append("\r\n");
+            sb.Append("\r\n");
+        }
+        File.WriteAllText(Path, sb.ToString(), new UTF8Encoding(false));
     }
 
     public static List<Preset> Load()
@@ -670,6 +681,29 @@ class TrayApp : ApplicationContext
         RefreshIcon();
     }
 
+    // index < 0 adds a new preset at the end. Rewrites the ini and re-registers the hotkeys.
+    public void SavePresetAt(int index, Preset p)
+    {
+        List<Preset> list = new List<Preset>(presets);
+        if (index >= 0 && index < list.Count) list[index] = p; else list.Add(p);
+        WritePresets(list);
+    }
+
+    public void DeletePresetAt(int index)
+    {
+        List<Preset> list = new List<Preset>(presets);
+        if (index >= 0 && index < list.Count) list.RemoveAt(index);
+        WritePresets(list);
+    }
+
+    void WritePresets(List<Preset> list)
+    {
+        try { Config.Save(list); }
+        catch (Exception ex) { Warn("Could not save the presets: " + ex.Message); return; }
+        iniStamp = DateTime.MinValue;
+        ReloadIfChanged();
+    }
+
     public void EditPresets()
     {
         try { Config.Load(); Process.Start("notepad.exe", "\"" + Config.Path + "\""); }   // Load() creates the file if missing
@@ -895,17 +929,6 @@ class TrayApp : ApplicationContext
         RefreshIcon();
     }
 
-    public void SaveCurrentAsPreset()
-    {
-        State s = Read();
-        string name = Prompt.Ask("Save current as preset", "Preset name:", s.W + "x" + s.H);
-        if (name == null) return;
-        int display = 0;
-        foreach (Display.Monitor m in Display.Monitors()) if (m.Dev == target && !m.Primary) display = m.Number;
-        try { Config.AddPreset(name, s.W, s.H, s.HaveScale ? s.Cur : 0, s.Hz, display, s.Orient); Warn("Saved preset \"" + name.Trim() + "\"."); }
-        catch (Exception ex) { Warn(ex.Message); }
-    }
-
     public static bool AutostartOn()
     {
         try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue(RunName) != null; }
@@ -923,112 +946,6 @@ class TrayApp : ApplicationContext
             }
         }
         catch { }
-    }
-}
-
-// ---------------------------------------------------------------- "keep these display settings?" countdown
-static class KeepChanges
-{
-    // True = user chose Keep. Revert (or timeout, or closing the window) returns false.
-    public static bool Ask(int seconds)
-    {
-        using (Form f = new Form())
-        using (System.Windows.Forms.Timer t = new System.Windows.Forms.Timer())
-        {
-            int left = seconds;
-            f.Text = "SwitchResW";
-            f.FormBorderStyle = FormBorderStyle.FixedDialog;
-            f.ControlBox = false; f.ShowInTaskbar = false; f.TopMost = true;
-            f.StartPosition = FormStartPosition.CenterScreen;
-            f.AutoScaleMode = AutoScaleMode.Dpi;
-            f.ClientSize = new Size(320, 110);
-            Label l = new Label(); l.AutoSize = false; l.Location = new Point(14, 14); l.Size = new Size(292, 44);
-            Button keep = new Button(); keep.Text = "Keep changes"; keep.DialogResult = DialogResult.Yes; keep.Location = new Point(86, 72); keep.Width = 108;
-            Button rev = new Button(); rev.Text = "Revert"; rev.DialogResult = DialogResult.No; rev.Location = new Point(202, 72); rev.Width = 104;
-            f.AcceptButton = rev; f.CancelButton = rev;   // Enter / Esc revert: only a deliberate click keeps a mode you may not be able to see
-            f.Controls.Add(l); f.Controls.Add(keep); f.Controls.Add(rev);
-            MethodInvoker setText = delegate
-            {
-                l.Text = "Keep this display mode?\r\nReverting in " + left + " second" + (left == 1 ? "" : "s") + ".";
-            };
-            setText();
-            t.Interval = 1000;
-            t.Tick += delegate
-            {
-                left--;
-                if (left <= 0) { f.DialogResult = DialogResult.No; f.Close(); return; }
-                setText();
-            };
-            f.Shown += delegate { f.Activate(); rev.Focus(); t.Start(); };
-            return f.ShowDialog() == DialogResult.Yes;
-        }
-    }
-}
-
-// ---------------------------------------------------------------- small text prompt
-static class Prompt
-{
-    // Returns the entered text, or null if cancelled.
-    public static string Ask(string title, string label, string def)
-    {
-        using (Form f = new Form())
-        {
-            f.Text = title;
-            f.FormBorderStyle = FormBorderStyle.FixedDialog;
-            f.MaximizeBox = false; f.MinimizeBox = false; f.ShowInTaskbar = false; f.TopMost = true;
-            f.StartPosition = FormStartPosition.CenterScreen;
-            f.AutoScaleMode = AutoScaleMode.Dpi;
-            f.ClientSize = new Size(300, 100);
-            Label l = new Label(); l.Text = label; l.AutoSize = true; l.Location = new Point(12, 12);
-            TextBox t = new TextBox(); t.Text = def; t.Location = new Point(12, 34); t.Width = 276;
-            Button ok = new Button(); ok.Text = "Save"; ok.DialogResult = DialogResult.OK; ok.Location = new Point(132, 66);
-            Button no = new Button(); no.Text = "Cancel"; no.DialogResult = DialogResult.Cancel; no.Location = new Point(213, 66);
-            f.AcceptButton = ok; f.CancelButton = no;
-            f.Controls.Add(l); f.Controls.Add(t); f.Controls.Add(ok); f.Controls.Add(no);
-            f.Shown += delegate { f.Activate(); t.SelectAll(); t.Focus(); };
-            return f.ShowDialog() == DialogResult.OK ? t.Text : null;
-        }
-    }
-}
-
-// ---------------------------------------------------------------- about dialog
-static class AboutBox
-{
-    const string Url = "https://github.com/duckytheworrier/SwitchResW";
-    static Form open;
-
-    public static void Show()
-    {
-        if (open != null && !open.IsDisposed) { open.Activate(); return; }
-        Form f = new Form();
-        f.Text = "About SwitchResW";
-        f.FormBorderStyle = FormBorderStyle.FixedDialog;
-        f.MaximizeBox = false; f.MinimizeBox = false; f.ShowInTaskbar = false;
-        f.StartPosition = FormStartPosition.CenterScreen;
-        f.AutoScaleMode = AutoScaleMode.Dpi;
-        f.ClientSize = new Size(340, 150);
-        try { f.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
-
-        Label t = new Label();
-        t.Text = "SwitchResW " + Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
-        t.Font = new Font(f.Font.FontFamily, 12f, FontStyle.Bold);
-        t.AutoSize = true; t.Location = new Point(16, 14);
-
-        Label d = new Label();
-        d.Text = "Switch resolution, refresh rate and DPI scale\r\nfrom the tray.\r\n\r\nBy Duc Dao. Free and open source (MIT).";
-        d.AutoSize = true; d.Location = new Point(16, 42);
-
-        LinkLabel l = new LinkLabel();
-        l.Text = Url; l.AutoSize = true; l.Location = new Point(16, 116);
-        l.LinkClicked += delegate
-        {
-            try { Process.Start(Url); } catch { }
-        };
-
-        f.Controls.Add(t); f.Controls.Add(d); f.Controls.Add(l);
-        open = f;
-        f.Show();
-        f.Activate();
     }
 }
 

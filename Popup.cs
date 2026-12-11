@@ -1,16 +1,19 @@
 ﻿// Popup.cs - the custom flyout that opens from the tray icon (replaces the stock context menu).
-// Owner-drawn, no child controls: one Form paints a list of rows and chip rows and does its own hit testing.
+// Owner-drawn: one Form paints a list of rows, chip rows and preset tiles and does its own hit testing.
+// The only real child controls are two TextBoxes that appear on the preset editor page.
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
 // ---------------------------------------------------------------- per-monitor DPI helpers
-// The app is system-DPI aware (manifest). The flyout alone runs as per-monitor aware, so it stays crisp
-// at the DPI of whichever monitor it opens on, even right after the scale was changed from this very menu.
+// The app is system-DPI aware (manifest). The flyout and its dialogs run as per-monitor aware, so they stay
+// crisp at the DPI of whichever monitor they open on, even right after the scale was changed from this menu.
 static class Dpix
 {
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
@@ -54,7 +57,7 @@ static class Dpix
 
 class Theme
 {
-    public Color Bg, Border, Hover, Text, Sub, Chip, ChipHover, Accent, AccentHover, AccentText, Track;
+    public Color Bg, Border, Hover, Text, Sub, Chip, ChipHover, Accent, AccentHover, AccentText, Track, Warn;
 
     public static Theme Current()
     {
@@ -75,25 +78,74 @@ class Theme
             t.Bg = Color.FromArgb(0xF6, 0xF6, 0xF7); t.Border = Color.FromArgb(0xD4, 0xD4, 0xD8);
             t.Hover = Color.FromArgb(0xE6, 0xE7, 0xEA); t.Text = Color.FromArgb(0x1B, 0x1B, 0x1F); t.Sub = Color.FromArgb(0x62, 0x62, 0x6B);
             t.Chip = Color.FromArgb(0xE4, 0xE5, 0xE9); t.ChipHover = Color.FromArgb(0xD6, 0xD8, 0xDD); t.Track = Color.FromArgb(0xB8, 0xB9, 0xC0);
+            t.Warn = Color.FromArgb(0xB4, 0x23, 0x18);
         }
         else
         {
             t.Bg = Color.FromArgb(0x24, 0x25, 0x29); t.Border = Color.FromArgb(0x45, 0x46, 0x4C);
             t.Hover = Color.FromArgb(0x34, 0x35, 0x3A); t.Text = Color.FromArgb(0xF2, 0xF2, 0xF4); t.Sub = Color.FromArgb(0x9C, 0x9D, 0xA6);
             t.Chip = Color.FromArgb(0x38, 0x39, 0x3F); t.ChipHover = Color.FromArgb(0x46, 0x47, 0x4E); t.Track = Color.FromArgb(0x6A, 0x6B, 0x73);
+            t.Warn = Color.FromArgb(0xFF, 0x8A, 0x7A);
         }
         return t;
     }
 }
 
-enum Kind { Header, Label, Preset, Nav, Chips, Toggle, Buttons, Sep, Back, Option }
+// Drawing helpers shared by the flyout and the confirmation dialog.
+static class Ui
+{
+    public static GraphicsPath Round(Rectangle r, int rad)
+    {
+        GraphicsPath p = new GraphicsPath();
+        if (rad <= 0) { p.AddRectangle(r); return p; }
+        int d = rad * 2;
+        p.AddArc(r.Left, r.Top, d, d, 180, 90);
+        p.AddArc(r.Right - d, r.Top, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        p.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
 
+    public static void Fill(Graphics g, Rectangle r, Color c, int rad)
+    {
+        using (GraphicsPath p = Round(r, rad)) using (Brush b = new SolidBrush(c)) g.FillPath(b, p);
+    }
+
+    public static void Txt(Graphics g, string t, Font f, Color c, Rectangle r, TextFormatFlags extra)
+    {
+        TextRenderer.DrawText(g, t, f, r, c,
+            TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | extra);
+    }
+
+    const TextFormatFlags WrapFlags = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.WordBreak | TextFormatFlags.Left | TextFormatFlags.Top;
+
+    public static void Wrap(Graphics g, string t, Font f, Color c, Rectangle r)
+    {
+        TextRenderer.DrawText(g, t, f, r, c, WrapFlags);
+    }
+
+    public static int WrapHeight(Graphics g, string t, Font f, int width)
+    {
+        return TextRenderer.MeasureText(g, t, f, new Size(width, int.MaxValue), WrapFlags).Height;
+    }
+}
+
+enum Kind { Header, Label, Tiles, Nav, Chips, Toggle, Buttons, Sep, Back, Option, Text, Link, Field }
+
+// A chip, a button, or a preset tile.
 class Chip
 {
     public string Text = "";
     public bool On;
     public Action Click;
     public Rectangle R;   // content coordinates
+
+    // preset tiles only
+    public bool Tile, Empty;
+    public string L1 = "", L2 = "", L3 = "";
+    public Action Alt;        // the pencil icon (edit)
+    public Rectangle AltR;
 }
 
 class Item
@@ -102,8 +154,10 @@ class Item
     public string Text = "", Sub = "", Hint = "";
     public bool On;
     public bool Plain;         // Label drawn as ordinary text instead of a small caption
-    public Action Click;       // for Preset / Nav / Toggle / Back / Option
+    public bool Warn;          // Label drawn in the warning colour
+    public Action Click;       // for Nav / Toggle / Back / Option / Link
     public bool HideFirst;     // close the flyout before running the action (it opens a dialog or changes the mode)
+    public TextBox Box;        // for Field
     public List<Chip> Chips = new List<Chip>();
     public Rectangle R;        // content coordinates (view coordinates for the sticky item)
     public Item(Kind k) { Kind = k; }
@@ -111,22 +165,26 @@ class Item
 
 class Hit
 {
-    public Item I; public Chip C;
-    public Rectangle R { get { return C != null ? C.R : I.R; } }
+    public Item I; public Chip C; public bool Alt;
+    public Rectangle R { get { return C != null ? (Alt ? C.AltR : C.R) : I.R; } }
 }
 
 class PopupForm : Form
 {
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, string l);
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int val, int size);
     const int WM_DPICHANGED = 0x02E0;
-    const int LogicalWidth = 344;
+    const int LogicalWidth = 360;
+    const int Slots = 3;
+    const string RepoUrl = "https://github.com/duckytheworrier/SwitchResW";
 
     TrayApp app;
     Theme th = Theme.Current();
     float sc = 1f;
-    bool rounded;
+    bool rounded, cueSet;
     Font fBig, fText, fBold, fSmall, fCap;
+    TextBox nameBox, appBox;
 
     List<Item> items = new List<Item>();
     Item sticky;
@@ -138,6 +196,12 @@ class PopupForm : Form
     bool wasActive;   // only a flyout that was activated closes when it loses focus
     Point anchor;
 
+    // preset editor state
+    Preset draft;
+    int draftIndex = -1;
+    bool pickForDraft, capturing, deleteArmed;
+    string error = "";
+
     public PopupForm(TrayApp app)
     {
         this.app = app;
@@ -146,6 +210,17 @@ class PopupForm : Form
         StartPosition = FormStartPosition.Manual;
         AutoScaleMode = AutoScaleMode.None;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        nameBox = MakeBox(24);
+        appBox = MakeBox(40);
+        Controls.Add(nameBox);
+        Controls.Add(appBox);
+    }
+
+    static TextBox MakeBox(int max)
+    {
+        TextBox t = new TextBox();
+        t.BorderStyle = BorderStyle.None; t.MaxLength = max; t.Visible = false;
+        return t;
     }
 
     protected override CreateParams CreateParams
@@ -189,6 +264,7 @@ class PopupForm : Form
     public void HidePopup()
     {
         if (!Visible) return;
+        capturing = false;
         Hide();
         lastHide = Environment.TickCount;
     }
@@ -202,8 +278,10 @@ class PopupForm : Form
         IntPtr old = Dpix.Set(Dpix.PerMonitor);
         try
         {
-            page = "main"; scroll = 0; hot = -1; wasActive = false;
-            IntPtr h = Handle;   // create the window while per-monitor aware
+            page = "main"; scroll = 0; hot = -1; wasActive = false; capturing = false; error = ""; pickForDraft = false;
+            IntPtr h = Handle;   // create the window and the text boxes while per-monitor aware
+            IntPtr b1 = nameBox.Handle, b2 = appBox.Handle;
+            if (!cueSet) { SendMessage(b2, 0x1501, IntPtr.Zero, "e.g. game.exe"); cueSet = true; }   // EM_SETCUEBANNER
             anchor = Dpix.CursorPos();
             Rebuild(true);
             Show();
@@ -223,23 +301,44 @@ class PopupForm : Form
         fBold = new Font("Segoe UI", S(13), FontStyle.Bold, GraphicsUnit.Pixel);
         fSmall = new Font("Segoe UI", S(11.5f), FontStyle.Regular, GraphicsUnit.Pixel);
         fCap = new Font("Segoe UI", S(10.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+        nameBox.Font = fText; appBox.Font = fText;
+        nameBox.BackColor = appBox.BackColor = th.Chip;
+        nameBox.ForeColor = appBox.ForeColor = th.Text;
     }
 
     // Rebuilds the rows from the live display state, lays them out, sizes and positions the window.
     void Rebuild(bool entering)
     {
+        if (page == "edit" && draft != null) { draft.Label = nameBox.Text.Trim(); draft.OnApp = appBox.Text.Trim(); }
         sc = Dpix.For(Handle) / 96f;
         th = Theme.Current();
         MakeFonts();
-        if (page == "res") BuildResolutionPage(); else BuildMainPage();
+        if (page == "res") BuildResolutionPage();
+        else if (page == "edit") BuildEditPage();
+        else if (page == "about") BuildAboutPage();
+        else BuildMainPage();
         DoLayout();
         if (entering && page == "res") CenterOnCurrent();
         PlaceAndSize();
+        PlaceBoxes();
         Invalidate();
     }
 
     // ---------------------------------------------------------------- pages
     static string Mult(int w, int h) { return w + " × " + h; }
+
+    static Item Cap(string t) { Item i = new Item(Kind.Label); i.Text = t; return i; }
+
+    Chip Btn(string text, Action a) { Chip c = new Chip(); c.Text = text; c.Click = a; return c; }
+
+    static Item ButtonRow(bool hideFirst, params Chip[] chips)
+    {
+        Item it = new Item(Kind.Buttons); it.HideFirst = hideFirst;
+        it.Chips.AddRange(chips);
+        return it;
+    }
+
+    void Go(string p) { page = p; scroll = 0; capturing = false; error = ""; Rebuild(p == "res"); }
 
     void BuildMainPage()
     {
@@ -267,28 +366,13 @@ class PopupForm : Form
             items.Add(row);
         }
 
-        List<Preset> presets = app.Presets;
-        Item pl = new Item(Kind.Label); pl.Text = "PRESETS"; items.Add(pl);
-        if (presets.Count == 0)
-        {
-            Item none = new Item(Kind.Label); none.Text = "None yet. Use “Save current as preset” below."; none.Plain = true; items.Add(none);
-        }
-        foreach (Preset p in presets)
-        {
-            Preset pp = p;
-            Item it = new Item(Kind.Preset);
-            it.Text = p.Label.Length > 0 ? p.Label : Mult(p.W, p.H);
-            it.Sub = p.Detail();
-            it.Hint = p.Hotkey;
-            it.On = p.Matches(s);
-            it.Click = delegate { app.ApplyPreset(pp); };
-            items.Add(it);
-        }
+        Item pl = Cap("PRESETS"); pl.Hint = "click to apply  ·  ✎ to edit"; items.Add(pl);
+        items.Add(BuildTiles(s));
 
-        Item al = new Item(Kind.Label); al.Text = "ADJUST"; items.Add(al);
+        items.Add(Cap("ADJUST"));
 
         Item res = new Item(Kind.Nav); res.Text = "Resolution"; res.Sub = Mult(s.W, s.H);
-        res.Click = delegate { page = "res"; scroll = 0; Rebuild(true); };
+        res.Click = delegate { pickForDraft = false; Go("res"); };
         items.Add(res);
 
         List<int> rates = Display.Rates(app.TargetDev, s.W, s.H);
@@ -342,17 +426,189 @@ class PopupForm : Form
             items.Add(ar);
         }
 
-        items.Add(ButtonRow(Btn("Save current as preset…", app.SaveCurrentAsPreset), Btn("Edit presets…", app.EditPresets)));
-        items.Add(ButtonRow(Btn("About", AboutBox.Show), Btn("Exit", app.Quit)));
+        items.Add(ButtonRow(false, Btn("About", delegate { Go("about"); }), Btn("Exit", app.Quit)));
     }
 
-    static Chip Btn(string text, Action a) { Chip c = new Chip(); c.Text = text; c.Click = a; return c; }
-
-    static Item ButtonRow(params Chip[] chips)
+    // Up to three preset slots side by side; the first free slot shows an "Add" tile.
+    Item BuildTiles(State s)
     {
-        Item it = new Item(Kind.Buttons); it.HideFirst = true;
-        it.Chips.AddRange(chips);
-        return it;
+        Item row = new Item(Kind.Tiles);
+        List<Preset> presets = app.Presets;
+        for (int i = 0; i < Slots; i++)
+        {
+            Chip c = new Chip(); c.Tile = true;
+            if (i < presets.Count)
+            {
+                Preset p = presets[i]; int idx = i;
+                c.Text = p.Label.Length > 0 ? p.Label : p.W + "x" + p.H;
+                c.L1 = p.W + "×" + p.H;
+                string a = p.Scale > 0 ? p.Scale + "%" : p.Scale < 0 ? "auto" : "";
+                string b = p.Hz > 0 ? p.Hz + " Hz" : "";
+                c.L2 = a.Length > 0 && b.Length > 0 ? a + " · " + b : a + b;
+                c.L3 = p.Hotkey;
+                c.On = p.Matches(s);
+                c.Click = delegate { app.ApplyPreset(p); };
+                c.Alt = delegate { EnterEdit(p, idx); };
+            }
+            else if (i == presets.Count)
+            {
+                c.Empty = true; c.Text = "Add";
+                c.Click = delegate { EnterEdit(NewDraft(), -1); };
+            }
+            else break;
+            row.Chips.Add(c);
+        }
+        return row;
+    }
+
+    Preset NewDraft()
+    {
+        State s = app.Read();
+        Preset d = new Preset();
+        d.Label = "Preset " + (app.Presets.Count + 1);
+        d.W = s.W; d.H = s.H; d.Hz = s.Hz; d.Scale = s.HaveScale ? s.Cur : 0;
+        return d;
+    }
+
+    void EnterEdit(Preset p, int idx)
+    {
+        draft = p.Clone(); draftIndex = idx; deleteArmed = false;
+        nameBox.Text = draft.Label; appBox.Text = draft.OnApp;
+        Go("edit");
+    }
+
+    void BuildEditPage()
+    {
+        items.Clear();
+        sticky = new Item(Kind.Back); sticky.Text = draftIndex < 0 ? "New preset" : "Edit preset";
+        sticky.Click = delegate { Go("main"); };
+
+        items.Add(Cap("NAME"));
+        Item nf = new Item(Kind.Field); nf.Box = nameBox; items.Add(nf);
+
+        Item res = new Item(Kind.Nav); res.Text = "Resolution"; res.Sub = Mult(draft.W, draft.H);
+        res.Click = delegate { pickForDraft = true; Go("res"); };
+        items.Add(res);
+
+        Item hz = new Item(Kind.Chips); hz.Text = "Refresh rate";
+        hz.Chips.Add(DraftChip("Keep", draft.Hz == 0, delegate { draft.Hz = 0; }));
+        foreach (int r in Display.Rates(app.TargetDev, draft.W, draft.H))
+        {
+            int rr = r;
+            hz.Chips.Add(DraftChip(r + " Hz", draft.Hz == r, delegate { draft.Hz = rr; }));
+        }
+        items.Add(hz);
+
+        Item sc2 = new Item(Kind.Chips); sc2.Text = "Scale";
+        sc2.Chips.Add(DraftChip("Keep", draft.Scale == 0, delegate { draft.Scale = 0; }));
+        sc2.Chips.Add(DraftChip("Auto", draft.Scale < 0, delegate { draft.Scale = -1; }));
+        foreach (int v in new int[] { 100, 125, 150, 175, 200, 250, 300 })
+        {
+            int vv = v;
+            sc2.Chips.Add(DraftChip(v + "%", draft.Scale == v, delegate { draft.Scale = vv; }));
+        }
+        items.Add(sc2);
+
+        Item hk = new Item(Kind.Nav); hk.Text = "Shortcut";
+        hk.Sub = capturing ? "Press keys…" : (draft.Hotkey.Length > 0 ? draft.Hotkey : "None");
+        hk.Click = delegate { capturing = true; error = ""; ActiveControl = null; Focus(); Rebuild(false); };
+        items.Add(hk);
+        if (capturing)
+        {
+            Item hint = Cap("Press Ctrl or Alt plus a key.  Backspace clears, Esc cancels."); hint.Plain = true; items.Add(hint);
+        }
+
+        items.Add(Cap("AUTO-APPLY (OPTIONAL)"));
+        Item af = new Item(Kind.Field); af.Box = appBox; items.Add(af);
+        Item pw = new Item(Kind.Chips); pw.Text = "Power";
+        pw.Chips.Add(DraftChip("Off", draft.OnPower.Length == 0, delegate { draft.OnPower = ""; }));
+        pw.Chips.Add(DraftChip("On AC", draft.OnPower == "ac", delegate { draft.OnPower = "ac"; }));
+        pw.Chips.Add(DraftChip("On battery", draft.OnPower == "battery", delegate { draft.OnPower = "battery"; }));
+        items.Add(pw);
+
+        if (error.Length > 0) { Item er = Cap(error); er.Plain = true; er.Warn = true; items.Add(er); }
+
+        items.Add(new Item(Kind.Sep));
+        items.Add(ButtonRow(false, Btn("Use current display", delegate { UseCurrent(); })));
+
+        Chip save = Btn("Save", SaveDraft); save.On = true;
+        if (draftIndex >= 0)
+            items.Add(ButtonRow(false,
+                Btn(deleteArmed ? "Click again to delete" : "Delete", delegate
+                {
+                    if (!deleteArmed) { deleteArmed = true; return; }
+                    app.DeletePresetAt(draftIndex);
+                    page = "main"; scroll = 0;
+                }), save));
+        else items.Add(ButtonRow(false, Btn("Cancel", delegate { page = "main"; scroll = 0; }), save));
+    }
+
+    static Chip DraftChip(string text, bool on, Action a) { Chip c = new Chip(); c.Text = text; c.On = on; c.Click = a; return c; }
+
+    void UseCurrent()
+    {
+        State s = app.Read();
+        draft.W = s.W; draft.H = s.H; draft.Hz = s.Hz; draft.Scale = s.HaveScale ? s.Cur : 0;
+    }
+
+    void SaveDraft()
+    {
+        draft.Label = nameBox.Text.Trim(); draft.OnApp = appBox.Text.Trim();
+        if (draft.Label.Length == 0) draft.Label = draft.W + "x" + draft.H;
+        if (draft.Hotkey.Length > 0)
+        {
+            List<Preset> all = app.Presets;
+            for (int i = 0; i < all.Count; i++)
+                if (i != draftIndex && string.Equals(all[i].Hotkey, draft.Hotkey, StringComparison.OrdinalIgnoreCase))
+                { error = "That shortcut is already used by “" + all[i].Label + "”."; return; }
+        }
+        app.SavePresetAt(draftIndex, draft);
+        page = "main"; scroll = 0; error = "";
+    }
+
+    // Shortcut capture: the next Ctrl/Alt combination pressed becomes the preset's hotkey.
+    bool CaptureKey(Keys keyData)
+    {
+        Keys k = keyData & Keys.KeyCode;
+        if (k == Keys.Escape) { capturing = false; Rebuild(false); return true; }
+        if (k == Keys.ControlKey || k == Keys.ShiftKey || k == Keys.Menu || k == Keys.LWin || k == Keys.RWin) return true;   // wait for the real key
+        bool ctrl = (keyData & Keys.Control) != 0, alt = (keyData & Keys.Alt) != 0, shift = (keyData & Keys.Shift) != 0;
+        if ((k == Keys.Back || k == Keys.Delete) && !ctrl && !alt && !shift) { draft.Hotkey = ""; capturing = false; error = ""; Rebuild(false); return true; }
+        if (!ctrl && !alt) { error = "Include Ctrl or Alt so it doesn't clash with typing."; capturing = false; Rebuild(false); return true; }
+        string name = (k >= Keys.D0 && k <= Keys.D9) ? ((int)k - (int)Keys.D0).ToString() : k.ToString();
+        string spec = (ctrl ? "Ctrl+" : "") + (alt ? "Alt+" : "") + (shift ? "Shift+" : "") + name;
+        uint m, v;
+        if (!HotkeyWindow.Parse(spec, out m, out v)) { error = "That key can't be used as a shortcut."; capturing = false; Rebuild(false); return true; }
+        draft.Hotkey = spec; capturing = false; error = "";
+        Rebuild(false);
+        return true;
+    }
+
+    void BuildAboutPage()
+    {
+        items.Clear();
+        sticky = new Item(Kind.Back); sticky.Text = "About";
+        sticky.Click = delegate { Go("main"); };
+
+        Item hd = new Item(Kind.Header);
+        hd.Text = "SwitchResW";
+        hd.Sub = "Version " + Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
+        items.Add(hd);
+
+        Item d = new Item(Kind.Text);
+        d.Text = "Switch resolution, refresh rate and DPI scale from the tray, on any of your displays.";
+        items.Add(d);
+        Item by = new Item(Kind.Text); by.Sub = "-";
+        by.Text = "By Duc Dao. Free and open source (MIT license).";
+        items.Add(by);
+
+        items.Add(new Item(Kind.Sep));
+        Item gh = new Item(Kind.Link); gh.Text = "github.com/duckytheworrier/SwitchResW"; gh.HideFirst = true;
+        gh.Click = delegate { try { Process.Start(RepoUrl); } catch { } };
+        items.Add(gh);
+        Item ini = new Item(Kind.Link); ini.Text = "Open the presets file (advanced options)"; ini.HideFirst = true;
+        ini.Click = app.EditPresets;
+        items.Add(ini);
     }
 
     static string Aspect(int w, int h)
@@ -367,16 +623,27 @@ class PopupForm : Form
     {
         State s = app.Read();
         items.Clear();
-        sticky = new Item(Kind.Back); sticky.Text = "Resolution";
-        sticky.Click = delegate { page = "main"; scroll = 0; Rebuild(false); };
+        sticky = new Item(Kind.Back); sticky.Text = pickForDraft ? "Preset resolution" : "Resolution";
+        sticky.Click = delegate
+        {
+            if (pickForDraft) { pickForDraft = false; Go("edit"); } else Go("main");
+        };
         foreach (int[] r in Display.Resolutions(app.TargetDev))
         {
             int rw = r[0], rh = r[1];
             Item it = new Item(Kind.Option);
             it.Text = Mult(rw, rh); it.Hint = Aspect(rw, rh);
-            it.On = rw == s.W && rh == s.H;
-            it.HideFirst = true;
-            it.Click = delegate { app.PickResolution(rw, rh); };
+            if (pickForDraft)
+            {
+                it.On = draft != null && rw == draft.W && rh == draft.H;
+                it.Click = delegate { draft.W = rw; draft.H = rh; pickForDraft = false; Go("edit"); };
+            }
+            else
+            {
+                it.On = rw == s.W && rh == s.H;
+                it.HideFirst = true;
+                it.Click = delegate { app.PickResolution(rw, rh); };
+            }
             items.Add(it);
         }
     }
@@ -398,7 +665,7 @@ class PopupForm : Form
         int w = S(LogicalWidth), pad = S(8), y = pad;
         hits.Clear();
         stickyH = sticky != null ? S(48) : 0;
-        if (sticky != null) { sticky.R = new Rectangle(0, 0, w, stickyH); AddHit(sticky, null); }
+        if (sticky != null) { sticky.R = new Rectangle(0, 0, w, stickyH); AddHit(sticky, null, false); }
 
         using (Graphics g = CreateGraphics())
         {
@@ -409,18 +676,25 @@ class PopupForm : Form
                 {
                     case Kind.Header: h = S(70); break;
                     case Kind.Label: h = S(26); break;
-                    case Kind.Preset: h = S(48); break;
                     case Kind.Nav: h = S(40); break;
                     case Kind.Toggle: h = S(40); break;
+                    case Kind.Link: h = S(38); break;
+                    case Kind.Field: h = S(48); break;
                     case Kind.Option: h = S(34); break;
                     case Kind.Sep: h = S(11); break;
                     case Kind.Buttons: h = S(44); break;
+                    case Kind.Text: h = Ui.WrapHeight(g, it.Text, fText, w - 2 * pad - 2 * S(10)) + S(12); break;
+                    case Kind.Tiles: h = LayTiles(it, w - 2 * pad, pad, y); break;
                     default: h = LayChips(g, it, w - 2 * pad, pad, y); break;   // Chips
                 }
                 it.R = new Rectangle(pad, y, w - 2 * pad, h);
                 if (it.Kind == Kind.Buttons) LayButtons(it);
-                if (it.Kind == Kind.Preset || it.Kind == Kind.Nav || it.Kind == Kind.Toggle || it.Kind == Kind.Option) AddHit(it, null);
-                foreach (Chip c in it.Chips) AddHit(it, c);
+                if (it.Kind == Kind.Nav || it.Kind == Kind.Toggle || it.Kind == Kind.Option || it.Kind == Kind.Link) AddHit(it, null, false);
+                foreach (Chip c in it.Chips)
+                {
+                    AddHit(it, c, false);
+                    if (c.Alt != null) AddHit(it, c, true);
+                }
                 y += h;
             }
         }
@@ -431,7 +705,23 @@ class PopupForm : Form
         ClampScroll();
     }
 
-    void AddHit(Item i, Chip c) { Hit h = new Hit(); h.I = i; h.C = c; hits.Add(h); }
+    void AddHit(Item i, Chip c, bool alt) { Hit h = new Hit(); h.I = i; h.C = c; h.Alt = alt; hits.Add(h); }
+
+    // Three equal tiles in one row; taller when any preset shows a shortcut line.
+    int LayTiles(Item it, int width, int x0, int y0)
+    {
+        int gap = S(6), tw = (width - 2 * gap) / Slots;
+        bool anyKey = false;
+        foreach (Chip c in it.Chips) if (c.L3.Length > 0) anyKey = true;
+        int th2 = anyKey ? S(90) : S(72);
+        for (int i = 0; i < it.Chips.Count; i++)
+        {
+            Chip c = it.Chips[i];
+            c.R = new Rectangle(x0 + i * (tw + gap), y0 + S(2), tw, th2 - S(4));
+            c.AltR = new Rectangle(c.R.Right - S(26), c.R.Y + S(4), S(22), S(22));
+        }
+        return th2 + S(4);
+    }
 
     // Flows chips left to right, wrapping; returns the row height.
     int LayChips(Graphics g, Item it, int width, int x0, int y0)
@@ -462,6 +752,23 @@ class PopupForm : Form
         int x = anchor.X >= wa.Left + wa.Width / 2 ? wa.Right - w - m : wa.Left + m;
         int y = anchor.Y >= wa.Top + wa.Height / 2 ? wa.Bottom - h - m : wa.Top + m;
         SetBounds(x, y, w, h);
+    }
+
+    // Keeps the two real text boxes glued to their field rows, hidden when scrolled out of view.
+    void PlaceBoxes()
+    {
+        bool edit = page == "edit";
+        nameBox.Visible = false; appBox.Visible = false;
+        if (!edit) return;
+        foreach (Item it in items)
+        {
+            if (it.Kind != Kind.Field || it.Box == null) continue;
+            Rectangle r = it.R; r.Offset(0, stickyH - scroll); r.Height -= S(8);
+            if (r.Top < stickyH || r.Bottom > stickyH + viewH) continue;
+            TextBox b = it.Box;
+            b.SetBounds(r.X + S(10), r.Y + (r.Height - b.Height) / 2, r.Width - S(20), b.Height);
+            b.Visible = true;
+        }
     }
 
     void ClampScroll() { scroll = Math.Max(0, Math.Min(scroll, Math.Max(0, contentH - viewH))); }
@@ -500,14 +807,22 @@ class PopupForm : Form
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
+        ActiveControl = null;   // clicking anywhere else leaves the text boxes
         pressed = HitAt(e.Location);
+        // right-click on a preset tile opens its editor, like the pencil
+        if (e.Button == MouseButtons.Right && pressed >= 0 && hits[pressed].C != null && hits[pressed].C.Alt != null)
+        {
+            Hit h = hits[pressed]; pressed = -1;
+            Fire(h, true);
+        }
     }
 
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
+        if (e.Button != MouseButtons.Left) return;
         int i = HitAt(e.Location);
-        if (i >= 0 && i == pressed) Fire(hits[i]);
+        if (i >= 0 && i == pressed) Fire(hits[i], false);
         pressed = -1;
     }
 
@@ -516,27 +831,36 @@ class PopupForm : Form
         base.OnMouseWheel(e);
         scroll -= e.Delta / 120 * S(48);
         ClampScroll();
+        PlaceBoxes();
         hot = HitAt(PointToClient(Cursor.Position));
         Invalidate();
     }
 
-    void Fire(Hit h)
+    void Fire(Hit h, bool forceAlt)
     {
-        Action a = h.C != null ? h.C.Click : h.I.Click;
+        Action a = h.C != null ? (h.Alt || forceAlt ? h.C.Alt : h.C.Click) : h.I.Click;
         if (a == null) return;
         if (h.I.HideFirst) HidePopup();
-        // Dialogs and display changes run as a normal (system-DPI) UI action, not per-monitor.
-        IntPtr old = Dpix.Set(Dpix.SystemAware);
         try { a(); }
         catch (Exception ex) { app.Notify(ex.Message); }
-        finally { Dpix.Restore(old); }
         if (Visible) { hot = -1; Rebuild(false); }
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys key)
     {
-        if (key == Keys.Escape) { HidePopup(); return true; }
-        if ((key == Keys.Enter || key == Keys.Space) && hot >= 0 && hot < hits.Count) { Fire(hits[hot]); return true; }
+        if (capturing) return CaptureKey(key);
+        if (ActiveControl is TextBox)
+        {
+            if (key == Keys.Escape || key == Keys.Enter) { ActiveControl = null; return true; }
+            return base.ProcessCmdKey(ref msg, key);
+        }
+        if (key == Keys.Escape)
+        {
+            if (sticky != null && sticky.Click != null) { sticky.Click(); if (Visible) Rebuild(false); }
+            else HidePopup();
+            return true;
+        }
+        if ((key == Keys.Enter || key == Keys.Space) && hot >= 0 && hot < hits.Count) { Fire(hits[hot], false); return true; }
         if (key == Keys.Down || key == Keys.Up || key == Keys.Left || key == Keys.Right || key == Keys.Tab) { MoveFocus(key); return true; }
         return base.ProcessCmdKey(ref msg, key);
     }
@@ -577,32 +901,13 @@ class PopupForm : Form
         if (r.Top < scroll) scroll = r.Top - S(8);
         else if (r.Bottom > scroll + viewH) scroll = r.Bottom - viewH + S(8);
         ClampScroll();
+        PlaceBoxes();
     }
 
     // ---------------------------------------------------------------- painting
-    static GraphicsPath Round(Rectangle r, int rad)
-    {
-        GraphicsPath p = new GraphicsPath();
-        if (rad <= 0) { p.AddRectangle(r); return p; }
-        int d = rad * 2;
-        p.AddArc(r.Left, r.Top, d, d, 180, 90);
-        p.AddArc(r.Right - d, r.Top, d, d, 270, 90);
-        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-        p.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
-        p.CloseFigure();
-        return p;
-    }
-
-    void Fill(Graphics g, Rectangle r, Color c, int rad)
-    {
-        using (GraphicsPath p = Round(r, rad)) using (Brush b = new SolidBrush(c)) g.FillPath(b, p);
-    }
-
-    void Txt(Graphics g, string t, Font f, Color c, Rectangle r, TextFormatFlags extra)
-    {
-        TextRenderer.DrawText(g, t, f, r, c,
-            TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | extra);
-    }
+    static GraphicsPath Round(Rectangle r, int rad) { return Ui.Round(r, rad); }
+    void Fill(Graphics g, Rectangle r, Color c, int rad) { Ui.Fill(g, r, c, rad); }
+    void Txt(Graphics g, string t, Font f, Color c, Rectangle r, TextFormatFlags extra) { Ui.Txt(g, t, f, c, r, extra); }
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -628,10 +933,10 @@ class PopupForm : Form
         using (Pen pen = new Pen(th.Border, 1)) g.DrawPath(pen, bp);
     }
 
-    bool IsHot(Item it, Chip c)
+    bool IsHot(Item it, Chip c, bool alt)
     {
         if (hot < 0 || hot >= hits.Count) return false;
-        return hits[hot].I == it && hits[hot].C == c;
+        return hits[hot].I == it && hits[hot].C == c && hits[hot].Alt == alt;
     }
 
     void DrawItem(Graphics g, Item it, int oy)
@@ -646,41 +951,47 @@ class PopupForm : Form
                 break;
 
             case Kind.Label:
-                if (it.Plain) Txt(g, it.Text, fSmall, th.Sub, new Rectangle(r.X + pad, r.Y, r.Width - pad, r.Height), TextFormatFlags.Left);
-                else Txt(g, it.Text, fCap, th.Sub, new Rectangle(r.X + pad, r.Y + S(6), r.Width - pad, r.Height - S(6)), TextFormatFlags.Left);
+                if (it.Plain) Txt(g, it.Text, fSmall, it.Warn ? th.Warn : th.Sub, new Rectangle(r.X + pad, r.Y, r.Width - pad, r.Height), TextFormatFlags.Left);
+                else
+                {
+                    Txt(g, it.Text, fCap, th.Sub, new Rectangle(r.X + pad, r.Y + S(6), r.Width - pad, r.Height - S(6)), TextFormatFlags.Left);
+                    if (it.Hint.Length > 0)
+                        Txt(g, it.Hint, fSmall, th.Sub, new Rectangle(r.X + r.Width / 3, r.Y + S(6), r.Width * 2 / 3 - pad, r.Height - S(6)), TextFormatFlags.Right);
+                }
                 break;
 
-            case Kind.Preset:
-            {
-                if (IsHot(it, null)) Fill(g, r, th.Hover, S(6));
-                if (it.On) Fill(g, new Rectangle(r.X + S(1), r.Y + S(11), S(3), r.Height - S(22)), th.Accent, S(2));
-                Color tc = it.On ? th.Accent : th.Text;
-                int right = r.Right - S(34), hintW = 0;
-                if (it.Hint.Length > 0)
-                {
-                    hintW = Measure(g, it.Hint, fSmall).Width + S(16);
-                    Rectangle kb = new Rectangle(right - hintW, r.Y + (r.Height - S(22)) / 2, hintW, S(22));
-                    using (GraphicsPath kp = Round(kb, S(5))) using (Pen kpen = new Pen(th.Border)) g.DrawPath(kpen, kp);
-                    Txt(g, it.Hint, fSmall, th.Sub, kb, TextFormatFlags.HorizontalCenter);
-                    hintW += S(8);
-                }
-                int tx = r.X + pad + S(4);
-                Txt(g, it.Text, fBold, tc, new Rectangle(tx, r.Y + S(6), right - hintW - tx, S(20)), TextFormatFlags.Left);
-                Txt(g, it.Sub, fSmall, th.Sub, new Rectangle(tx, r.Y + S(26), right - hintW - tx, S(16)), TextFormatFlags.Left);
-                if (it.On) DrawCheck(g, new Rectangle(r.Right - S(30), r.Y, S(22), r.Height), th.Accent);
+            case Kind.Text:
+                Ui.Wrap(g, it.Text, fText, it.Sub == "-" ? th.Sub : th.Text, new Rectangle(r.X + pad, r.Y + S(4), r.Width - 2 * pad, r.Height - S(4)));
                 break;
-            }
+
+            case Kind.Link:
+                if (IsHot(it, null, false)) Fill(g, r, th.Hover, S(6));
+                Txt(g, it.Text, fText, th.Accent, new Rectangle(r.X + pad, r.Y, r.Width - 2 * pad, r.Height), TextFormatFlags.Left);
+                break;
+
+            case Kind.Tiles:
+                foreach (Chip c in it.Chips) DrawTile(g, it, c, oy);
+                break;
 
             case Kind.Nav:
-                if (IsHot(it, null)) Fill(g, r, th.Hover, S(6));
+                if (IsHot(it, null, false)) Fill(g, r, th.Hover, S(6));
                 Txt(g, it.Text, fText, th.Text, new Rectangle(r.X + pad, r.Y, S(120), r.Height), TextFormatFlags.Left);
-                Txt(g, it.Sub, fText, th.Sub, new Rectangle(r.X + S(120), r.Y, r.Width - S(120) - S(30), r.Height), TextFormatFlags.Right);
+                Txt(g, it.Sub, fText, it.Sub == "None" ? th.Sub : th.Text, new Rectangle(r.X + S(120), r.Y, r.Width - S(120) - S(30), r.Height), TextFormatFlags.Right);
                 DrawChevron(g, r.Right - S(18), r.Y + r.Height / 2, false, th.Sub);
                 break;
 
+            case Kind.Field:
+            {
+                bool focused = it.Box != null && it.Box.Focused;
+                r.Height -= S(8);   // gap below the field
+                Fill(g, r, th.Chip, S(6));
+                using (GraphicsPath fp = Round(r, S(6))) using (Pen fpen = new Pen(focused ? th.Accent : th.Border, focused ? Math.Max(1.5f, S(1.5f)) : 1f)) g.DrawPath(fpen, fp);
+                break;
+            }
+
             case Kind.Toggle:
             {
-                if (IsHot(it, null)) Fill(g, r, th.Hover, S(6));
+                if (IsHot(it, null, false)) Fill(g, r, th.Hover, S(6));
                 Txt(g, it.Text, fText, th.Text, new Rectangle(r.X + pad, r.Y, r.Width - S(70), r.Height), TextFormatFlags.Left);
                 Rectangle sw = new Rectangle(r.Right - S(48), r.Y + (r.Height - S(20)) / 2, S(38), S(20));
                 if (it.On) Fill(g, sw, th.Accent, S(10));
@@ -692,14 +1003,14 @@ class PopupForm : Form
             }
 
             case Kind.Option:
-                if (IsHot(it, null)) Fill(g, r, th.Hover, S(6));
+                if (IsHot(it, null, false)) Fill(g, r, th.Hover, S(6));
                 Txt(g, it.Text, it.On ? fBold : fText, it.On ? th.Accent : th.Text, new Rectangle(r.X + pad + S(4), r.Y, S(170), r.Height), TextFormatFlags.Left);
                 Txt(g, it.Hint, fSmall, th.Sub, new Rectangle(r.X + S(190), r.Y, r.Width - S(190) - S(36), r.Height), TextFormatFlags.Right);
                 if (it.On) DrawCheck(g, new Rectangle(r.Right - S(30), r.Y, S(22), r.Height), th.Accent);
                 break;
 
             case Kind.Back:
-                if (IsHot(it, null)) Fill(g, new Rectangle(r.X + S(8), r.Y + S(6), r.Width - S(16), r.Height - S(12)), th.Hover, S(6));
+                if (IsHot(it, null, false)) Fill(g, new Rectangle(r.X + S(8), r.Y + S(6), r.Width - S(16), r.Height - S(12)), th.Hover, S(6));
                 DrawChevron(g, r.X + S(22), r.Y + r.Height / 2, true, th.Text);
                 Txt(g, it.Text, fBold, th.Text, new Rectangle(r.X + S(42), r.Y, r.Width - S(50), r.Height), TextFormatFlags.Left);
                 using (Pen p = new Pen(th.Border)) g.DrawLine(p, r.X, r.Bottom - 1, r.Right, r.Bottom - 1);
@@ -713,11 +1024,11 @@ class PopupForm : Form
                 Txt(g, it.Text, fText, th.Text, new Rectangle(r.X + pad, r.Y + S(2), r.Width / 2, S(20)), TextFormatFlags.Left);
                 if (it.Hint.Length > 0)
                     Txt(g, it.Hint, fSmall, th.Sub, new Rectangle(r.X + r.Width / 2, r.Y + S(2), r.Width / 2 - pad, S(20)), TextFormatFlags.Right);
-                foreach (Chip c in it.Chips) DrawChip(g, c, oy, IsHot(it, c));
+                foreach (Chip c in it.Chips) DrawChip(g, c, oy, IsHot(it, c, false));
                 break;
 
             case Kind.Buttons:
-                foreach (Chip c in it.Chips) DrawChip(g, c, oy, IsHot(it, c));
+                foreach (Chip c in it.Chips) DrawChip(g, c, oy, IsHot(it, c, false));
                 break;
         }
     }
@@ -728,6 +1039,46 @@ class PopupForm : Form
         Color bg = c.On ? (hv ? th.AccentHover : th.Accent) : (hv ? th.ChipHover : th.Chip);
         Fill(g, r, bg, S(6));
         Txt(g, c.Text, c.On ? fBold : fText, c.On ? th.AccentText : th.Text, r, TextFormatFlags.HorizontalCenter);
+    }
+
+    void DrawTile(Graphics g, Item it, Chip c, int oy)
+    {
+        Rectangle r = c.R; r.Offset(0, oy);
+        bool hv = IsHot(it, c, false), hvAlt = IsHot(it, c, true);
+        int pad = S(9);
+        if (c.Empty)
+        {
+            if (hv) Fill(g, r, th.Hover, S(8));
+            using (GraphicsPath dp = Round(r, S(8))) using (Pen dpen = new Pen(hv ? th.Accent : th.Border, Math.Max(1f, S(1.2f))))
+            { dpen.DashStyle = DashStyle.Dash; g.DrawPath(dpen, dp); }
+            Color pc = hv ? th.Accent : th.Sub;
+            int cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2 - S(8), a = S(7);
+            using (Pen pp = new Pen(pc, Math.Max(1.5f, S(1.8f)))) { g.DrawLine(pp, cx - a, cy, cx + a, cy); g.DrawLine(pp, cx, cy - a, cx, cy + a); }
+            Txt(g, "Add preset", fSmall, pc, new Rectangle(r.X, cy + S(14), r.Width, S(18)), TextFormatFlags.HorizontalCenter);
+            return;
+        }
+        Fill(g, r, hv || hvAlt ? th.ChipHover : th.Chip, S(8));
+        if (c.On)
+            using (GraphicsPath ap = Round(r, S(8))) using (Pen apen = new Pen(th.Accent, Math.Max(1.5f, S(1.8f)))) g.DrawPath(apen, ap);
+        int tw = r.Width - 2 * pad - S(20);
+        Txt(g, c.Text, fBold, c.On ? th.Accent : th.Text, new Rectangle(r.X + pad, r.Y + S(8), tw, S(18)), TextFormatFlags.Left);
+        Txt(g, c.L1, fSmall, th.Text, new Rectangle(r.X + pad, r.Y + S(29), r.Width - 2 * pad, S(16)), TextFormatFlags.Left);
+        Txt(g, c.L2, fSmall, th.Sub, new Rectangle(r.X + pad, r.Y + S(45), r.Width - 2 * pad, S(16)), TextFormatFlags.Left);
+        if (c.L3.Length > 0)
+            Txt(g, c.L3, fSmall, th.Sub, new Rectangle(r.X + pad, r.Y + S(62), r.Width - 2 * pad, S(16)), TextFormatFlags.Left);
+        DrawPencil(g, new Rectangle(c.AltR.X, c.AltR.Y + oy, c.AltR.Width, c.AltR.Height), hvAlt ? th.Accent : th.Sub, hvAlt);
+    }
+
+    void DrawPencil(Graphics g, Rectangle r, Color c, bool hv)
+    {
+        if (hv) Fill(g, r, th.Hover, S(5));
+        int cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2, d = S(5);
+        using (Pen p = new Pen(c, Math.Max(1.5f, S(1.6f))))
+        {
+            p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+            g.DrawLine(p, cx - d, cy + d, cx + d, cy - d);                       // the pencil body
+            g.DrawLine(p, cx - d - S(2), cy + d + S(2), cx - d + S(2), cy + d + S(2));   // the line under it
+        }
     }
 
     void DrawCheck(Graphics g, Rectangle r, Color c)
