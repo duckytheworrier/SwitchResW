@@ -383,17 +383,22 @@ static class Switcher
         string err = Display.SetMode(p.W, p.H, p.Hz);
         if (err != null) return err;
         if (p.Scale <= 0) return null;
+        return SetScale(p.Scale);
+    }
 
-        // The display config may still be settling after a mode change, so the recommended scale Windows
-        // reports can be stale for a moment. Set, then read back, and retry until it sticks.
+    // The display config may still be settling after a mode change, so the recommended scale Windows
+    // reports can be stale for a moment. Set, then read back, and retry until it sticks.
+    public static string SetScale(int pct)
+    {
+        string err = null;
         for (int i = 0; i < 8; i++)
         {
-            err = Dpi.Set(p.Scale);
+            err = Dpi.Set(pct);
             if (err == null)
             {
                 int cur, rec, mn, mx;
-                if (Dpi.Get(out cur, out rec, out mn, out mx) && cur == p.Scale) return null;
-                err = "Scale did not settle at " + p.Scale + "%.";
+                if (Dpi.Get(out cur, out rec, out mn, out mx) && cur == pct) return null;
+                err = "Scale did not settle at " + pct + "%.";
             }
             Thread.Sleep(400);
         }
@@ -526,12 +531,7 @@ class TrayApp : ApplicationContext
             int rw = res[0], rh = res[1];
             ToolStripMenuItem ri = new ToolStripMenuItem(rw + " x " + rh);
             ri.Checked = rw == w && rh == h;
-            ri.Click += delegate
-            {
-                string err = Display.SetMode(rw, rh, 0);   // 0 = keep the current Hz when offered
-                if (err != null) Warn(err);
-                RefreshIcon();
-            };
+            ri.Click += delegate { ApplyWithConfirm(delegate { return Display.SetMode(rw, rh, 0); }); };   // 0 = keep the current Hz when offered
             rs.DropDownItems.Add(ri);
         }
         if (rs.DropDownItems.Count == 0) rs.Enabled = false;
@@ -560,12 +560,7 @@ class TrayApp : ApplicationContext
             int rr = r;
             ToolStripMenuItem ri = new ToolStripMenuItem(r + " Hz");
             ri.Checked = r == hz;
-            ri.Click += delegate
-            {
-                string err = Display.SetMode(w, h, rr);
-                if (err != null) Warn(err);
-                RefreshIcon();
-            };
+            ri.Click += delegate { ApplyWithConfirm(delegate { return Display.SetMode(w, h, rr); }); };
             fr.DropDownItems.Add(ri);
         }
         if (fr.DropDownItems.Count == 0) fr.Enabled = false;
@@ -584,6 +579,27 @@ class TrayApp : ApplicationContext
         });
         menu.Items.Add("About", null, delegate { AboutBox.Show(); });
         menu.Items.Add("Exit", null, delegate { ExitThread(); });
+    }
+
+    // Runs a manual display change, then asks "Keep changes?" and reverts after a timeout if unanswered,
+    // so a mode the screen cannot show never strands the user.
+    void ApplyWithConfirm(Func<string> change)
+    {
+        int w0, h0, hz0, cur, rec, mn, mx;
+        Display.Current(out w0, out h0, out hz0);
+        int scale0 = Dpi.Get(out cur, out rec, out mn, out mx) ? cur : 0;
+        string err = change();
+        RefreshIcon();
+        if (err != null) { Warn(err); return; }
+        int w1, h1, hz1;
+        Display.Current(out w1, out h1, out hz1);
+        if (w1 == w0 && h1 == h0 && hz1 == hz0) return;   // nothing changed
+
+        if (KeepChanges.Ask(15)) return;
+        err = Display.SetMode(w0, h0, hz0);
+        if (err == null && scale0 > 0) err = Switcher.SetScale(scale0);
+        if (err != null) Warn("Could not revert: " + err);
+        RefreshIcon();
     }
 
     void SaveCurrentAsPreset()
@@ -614,6 +630,45 @@ class TrayApp : ApplicationContext
             }
         }
         catch { }
+    }
+}
+
+// ---------------------------------------------------------------- "keep these display settings?" countdown
+static class KeepChanges
+{
+    // True = user chose Keep. Revert (or timeout, or closing the window) returns false.
+    public static bool Ask(int seconds)
+    {
+        using (Form f = new Form())
+        using (System.Windows.Forms.Timer t = new System.Windows.Forms.Timer())
+        {
+            int left = seconds;
+            f.Text = "SwitchResW";
+            f.FormBorderStyle = FormBorderStyle.FixedDialog;
+            f.ControlBox = false; f.ShowInTaskbar = false; f.TopMost = true;
+            f.StartPosition = FormStartPosition.CenterScreen;
+            f.AutoScaleMode = AutoScaleMode.Dpi;
+            f.ClientSize = new Size(320, 110);
+            Label l = new Label(); l.AutoSize = false; l.Location = new Point(14, 14); l.Size = new Size(292, 44);
+            Button keep = new Button(); keep.Text = "Keep changes"; keep.DialogResult = DialogResult.Yes; keep.Location = new Point(86, 72); keep.Width = 108;
+            Button rev = new Button(); rev.Text = "Revert"; rev.DialogResult = DialogResult.No; rev.Location = new Point(202, 72); rev.Width = 104;
+            f.AcceptButton = rev; f.CancelButton = rev;   // Enter / Esc revert: only a deliberate click keeps a mode you may not be able to see
+            f.Controls.Add(l); f.Controls.Add(keep); f.Controls.Add(rev);
+            MethodInvoker setText = delegate
+            {
+                l.Text = "Keep this display mode?\r\nReverting in " + left + " second" + (left == 1 ? "" : "s") + ".";
+            };
+            setText();
+            t.Interval = 1000;
+            t.Tick += delegate
+            {
+                left--;
+                if (left <= 0) { f.DialogResult = DialogResult.No; f.Close(); return; }
+                setText();
+            };
+            f.Shown += delegate { f.Activate(); rev.Focus(); t.Start(); };
+            return f.ShowDialog() == DialogResult.Yes;
+        }
     }
 }
 
